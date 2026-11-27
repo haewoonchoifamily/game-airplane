@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D 비행 시뮬레이터</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.122.0/Build/Cesium/Widgets/widgets.css">
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.122.0/Build/Cesium/Cesium.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: "Segoe UI", "Malgun Gothic", sans-serif; }
+  #cesium { position: absolute; inset: 0; }
+  #hud { position: absolute; inset: 0; pointer-events: none; }
+  .ui { position: absolute; z-index: 10; color: #e8f6ff; }
+  #toolbar { top: 10px; right: 10px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  #toolbar button, #toolbar select, .btn {
+    background: rgba(10, 25, 40, .78); color: #e8f6ff; border: 1px solid rgba(120, 220, 255, .5);
+    border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer;
+  }
+  #toolbar button:hover, .btn:hover { background: rgba(30, 70, 100, .9); }
+  #toolbar button.on { background: rgba(0, 150, 200, .85); }
+  #throttle { left: 18px; bottom: 60px; width: 34px; height: 220px; background: rgba(10, 25, 40, .7);
+    border: 1px solid rgba(120, 220, 255, .6); border-radius: 6px; cursor: ns-resize; }
+  #throttle .fill { position: absolute; left: 3px; right: 3px; bottom: 3px; background: linear-gradient(#ff8a3c, #3cd2ff); border-radius: 3px; }
+  #throttle .label { position: absolute; top: -22px; left: -8px; width: 50px; text-align: center; font-size: 12px; }
+  #help { left: 70px; bottom: 60px; max-width: 330px; font-size: 12.5px; line-height: 1.55; background: rgba(10, 25, 40, .78);
+    border: 1px solid rgba(120, 220, 255, .4); border-radius: 8px; padding: 10px 14px; }
+  #help b { color: #7fe0ff; }
+  #help.hidden { display: none; }
+  #start { position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 30%, #18364f, #050b12); color: #e8f6ff; }
+  #start .card { width: min(520px, calc(100% - 32px)); background: rgba(10, 25, 40, .9); border: 1px solid rgba(120, 220, 255, .4);
+    border-radius: 12px; padding: 22px 26px; box-sizing: border-box; }
+  #start h1 { margin: 0 0 6px; font-size: 22px; }
+  #start p { margin: 6px 0; font-size: 13px; color: #b7cfdf; line-height: 1.5; }
+  #start label { display: block; margin-top: 14px; font-size: 13px; }
+  #start input[type=password], #start select { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; border-radius: 6px;
+    border: 1px solid #3c6a88; background: #081521; color: #e8f6ff; font-size: 14px; }
+  #start .row { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+  #start .row .btn { flex: 1; padding: 10px; font-size: 14px; }
+  #start .btn.primary { background: #0a7fb0; border-color: #4fd0ff; }
+  #start small { color: #8aa6b8; }
+  #msg { top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 26px; font-weight: 700; text-align: center;
+    text-shadow: 0 0 8px #000; display: none; pointer-events: none; }
+  #status { top: 10px; left: 10px; font-size: 12px; background: rgba(10, 25, 40, .7); padding: 4px 8px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div id="cesium"></div>
+<canvas id="hud"></canvas>
+
+<div id="toolbar" class="ui">
+  <button id="btnView" title="C">시점: 외부</button>
+  <button id="btnInvert" title="I">마우스 상하 반전: 끔</button>
+  <button id="btnPause" title="P">일시정지</button>
+  <button id="btnReset" title="R">재시작</button>
+  <select id="selLoc" title="출발 위치"></select>
+  <button id="btnHelp" title="H">도움말</button>
+</div>
+
+<div id="throttle" class="ui"><div class="label">스로틀</div><div class="fill"></div></div>
+
+<div id="help" class="ui">
+  <b>마우스 조종</b> (화면 클릭 → 조종 시작 / 다시 클릭 → 해제)<br>
+  · 마우스 좌우 = <b>롤</b>, 마우스 상하 = <b>피치</b><br>
+  · <b>오른쪽 버튼을 누른 채</b> 좌우 = <b>요(방향타)</b><br>
+  · <b>휠</b> = 스로틀 (왼쪽 막대를 끌어도 됨)<br>
+  화면 중앙에서 멀어질수록 회전이 빨라집니다.<br>
+  <b>키보드</b>: C 시점 전환 · W/S 스로틀 · Q/E 요 · P 일시정지 · R 재시작 · I 상하 반전 · F 전체화면 · H 도움말<br>
+  <b>외부 시점</b>: 방향키 = 카메라 회전 · Z/X = 확대/축소
+</div>
+
+<div id="status" class="ui"></div>
+<div id="msg" class="ui"></div>
+
+<div id="start">
+  <div class="card">
+    <h1>✈ 3D 비행 시뮬레이터</h1>
+    <p>Google 포토리얼리스틱 3D 타일(구글 지도 3D)을 배경으로 비행합니다.
+      Google Cloud 콘솔에서 <b>Map Tiles API</b>를 사용 설정한 API 키가 필요합니다.</p>
+    <label>Google Maps API 키
+      <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off">
+    </label>
+    <label style="display:flex;gap:6px;align-items:center;margin-top:8px"><input id="remember" type="checkbox" checked>
+      <small>이 브라우저에 키 저장 (localStorage, 외부로 전송되지 않음)</small></label>
+    <label>출발 위치 <select id="startLoc"></select></label>
+    <div class="row">
+      <button class="btn primary" id="goGoogle">구글 3D 지도로 시작</button>
+      <button class="btn" id="goFlat">키 없이 시작 (위성사진·평지)</button>
+    </div>
+    <p><small>키가 없거나 타일 로딩에 실패하면 Esri 위성사진(지형 높이 없음)으로 비행합니다.</small></p>
+  </div>
+</div>
+
+<script src="sim.js"></script>
+</body>
+</html>
