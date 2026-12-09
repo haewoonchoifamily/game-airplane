@@ -11,7 +11,7 @@
   #cesium { position: absolute; inset: 0; }
   #hud { position: absolute; inset: 0; pointer-events: none; }
   .ui { position: absolute; z-index: 10; color: #e8f6ff; }
-  #toolbar { top: 10px; right: 10px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  #toolbar { top: 10px; right: 10px; max-width: calc(100% - 300px); display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   #toolbar button, #toolbar select, .btn {
     background: rgba(10, 25, 40, .78); color: #e8f6ff; border: 1px solid rgba(120, 220, 255, .5);
     border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer;
@@ -41,7 +41,18 @@
   #start small { color: #8aa6b8; }
   #msg { top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 26px; font-weight: 700; text-align: center;
     text-shadow: 0 0 8px #000; display: none; pointer-events: none; }
-  #status { top: 10px; left: 10px; font-size: 12px; background: rgba(10, 25, 40, .7); padding: 4px 8px; border-radius: 6px; }
+  #status { bottom: 10px; left: 10px; font-size: 12px; background: rgba(10, 25, 40, .7); padding: 4px 8px; border-radius: 6px; }
+  #nav { top: 10px; left: 10px; width: 270px; display: none; background: rgba(10, 25, 40, .8);
+    border: 1px solid rgba(120, 220, 255, .5); border-radius: 8px; padding: 5px; box-sizing: border-box; }
+  #nav .mapbox { position: relative; height: 210px; border-radius: 6px; overflow: hidden; background: #1b2a36; }
+  #navMap, #navCv { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #navCv { cursor: crosshair; }
+  #nav .navbar { display: flex; gap: 4px; margin-top: 5px; }
+  #nav .navbar button { background: rgba(10, 25, 40, .9); color: #e8f6ff; border: 1px solid rgba(120, 220, 255, .5);
+    border-radius: 5px; padding: 3px 8px; font-size: 12px; cursor: pointer; }
+  #nav .navbar button:hover { background: rgba(30, 70, 100, .9); }
+  #navInfo { font-size: 12px; margin-top: 4px; line-height: 1.45; min-height: 34px; }
+  #navInfo b { color: #ff7ad9; }
 </style>
 </head>
 <body>
@@ -56,7 +67,17 @@
   <select id="selAc" title="기종"></select>
   <select id="selLoc" title="출발 위치"></select>
   <button id="btnTerrain" title="T" style="display:none">지형: 3D</button>
+  <button id="btnSound" title="M">소리: 켬</button>
   <button id="btnHelp" title="H">도움말</button>
+</div>
+
+<div id="nav" class="ui">
+  <div class="mapbox"><div id="navMap"></div><canvas id="navCv"></canvas></div>
+  <div class="navbar">
+    <button id="navOut" title="축소">－</button><button id="navIn" title="확대">＋</button>
+    <button id="navType">위성</button><button id="navClear">목적지 지우기</button>
+  </div>
+  <div id="navInfo"></div>
 </div>
 
 <div id="throttle" class="ui"><div class="label">스로틀</div><div class="fill"></div></div>
@@ -67,8 +88,9 @@
   · <b>오른쪽 버튼을 누른 채</b> 좌우 = <b>요(방향타)</b><br>
   · <b>휠</b> = 스로틀 (왼쪽 막대를 끌어도 됨)<br>
   화면 중앙에서 멀어질수록 회전이 빨라집니다.<br>
-  <b>키보드</b>: C 시점 전환 · W/S 스로틀 · Q/E 요 · P 일시정지 · R 재시작 · I 상하 반전 · T 지형 3D/평지 · F 전체화면 · H 도움말<br>
-  <b>조이스틱</b>: 왼쪽 스틱 = 롤/피치 · 오른쪽 스틱 X = 요 · 오른쪽 스틱 Y = 스로틀 · Start = 일시정지 · Y = 시점 전환<br>
+  <b>키보드</b>: C 시점 전환 · W/S 스로틀 · Q/E 요 · P 일시정지 · R 재시작 · I 상하 반전 · T 지형 3D/평지 · M 소리 · F 전체화면 · H 도움말<br>
+  <b>조이스틱</b>: 왼쪽 스틱 = 롤/피치 · <b>오른쪽 스틱 = 스로틀</b> (위로 = 증가) · LB/RB·LT/RT = 요 · Start = 일시정지 · Y = 시점 전환<br>
+  <b>내비게이션</b>: 좌측 상단 지도를 클릭하면 목적지 설정 · 지도 위 휠 = 확대/축소<br>
   <b>외부 시점</b>: 방향키 = 카메라 회전 · Z/X = 확대/축소
 </div>
 

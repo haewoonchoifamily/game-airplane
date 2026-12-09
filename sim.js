@@ -272,7 +272,8 @@
     S.u = up;
     S.speed = AC.v0; S.sink = 0; S.throttle = AC.kind === 'light' ? 0.75 : 0.6;
     S.camDist = AC.kind === 'light' ? 22 : AC.span * 1.3 + 15;
-    S.crashed = false; S.onGround = false; S.groundH = undefined; S.camPos = undefined;
+    S.crashed = false; S.onGround = false; S.groundH = undefined; S.camPos = undefined; S.pullUp = false;
+    NAV.track = [];
     msg.style.display = 'none';
     setDaylight(loc.lon);
   }
@@ -286,8 +287,8 @@
 
   // ---------- 조이스틱(게임패드) ----------
   // 축 규약은 마우스 조종간과 같다: 오른쪽/아래 = +
-  // 왼쪽 스틱 = 롤/피치, 오른쪽 스틱 X = 요, 오른쪽 스틱 Y = 스로틀(위로 = 증가)
-  // Start = 일시정지, Y = 시점 전환
+  // 왼쪽 스틱 = 롤/피치, 오른쪽 스틱 = 스로틀(위로 = 증가, 놓으면 그 값 유지)
+  // LB/RB·LT/RT = 요(방향타), Start = 일시정지, Y = 시점 전환
   const PAD_DZ = 0.12;
   const padShape = (v) => {
     if (Math.abs(v) < PAD_DZ) return 0;
@@ -304,7 +305,8 @@
     const a = gp.axes;
     pad.x = padShape(a[0] || 0);
     pad.y = padShape(a[1] || 0);
-    pad.yaw = padShape(a[2] || 0);
+    const bv = (i) => (gp.buttons[i] ? (gp.buttons[i].value || (gp.buttons[i].pressed ? 1 : 0)) : 0);
+    pad.yaw = clamp(bv(7) - bv(6) + bv(5) - bv(4), -1, 1);
     pad.thr = -padShape(a[3] || 0);
     const edge = (i) => {
       const p = !!(gp.buttons[i] && gp.buttons[i].pressed), was = pad.prev[i];
@@ -352,6 +354,7 @@
         case 'KeyR': resetFlight(); break;
         case 'KeyI': toggleInvert(); break;
         case 'KeyT': toggleTerrain(); break;
+        case 'KeyM': toggleSound(); break;
         case 'KeyH': $('help').classList.toggle('hidden'); break;
         case 'KeyF': document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); break;
         case 'Escape': S.stickActive = false; break;
@@ -373,6 +376,7 @@
     $('btnReset').onclick = () => resetFlight();
     $('btnHelp').onclick = () => $('help').classList.toggle('hidden');
     $('btnTerrain').onclick = toggleTerrain;
+    $('btnSound').onclick = () => { initAudio(); toggleSound(); };
     $('selLoc').onchange = (e) => { resetFlight(LOCATIONS[+e.target.value]); e.target.blur(); };
     $('selAc').onchange = (e) => { setAircraft(+e.target.value); e.target.blur(); };
   }
@@ -420,7 +424,7 @@
     const k = S.keys;
     if (k.KeyW || k.ShiftLeft) S.throttle = clamp(S.throttle + 0.4 * dt, 0, 1);
     if (k.KeyS || k.ControlLeft) S.throttle = clamp(S.throttle - 0.4 * dt, 0, 1);
-    S.throttle = clamp(S.throttle + pad.thr * 0.6 * dt, 0, 1);
+    S.throttle = clamp(S.throttle + pad.thr * 0.8 * dt, 0, 1);
 
     const stick = stickInput();
     const pitchIn = (S.invert ? 1 : -1) * clamp(stick.y + pad.y, -1, 1); // 기본: 위 = 기수 상승
@@ -472,10 +476,12 @@
       const carto = C.Cartographic.fromCartesian(S.pos);
       const agl = carto.height - S.groundH;
       S.agl = agl;
+      S.pullUp = agl < 150 && S.vs < -15;
       if (agl < P.gearHeight) {
         const pitch = Math.asin(clamp(dot(S.f, up), -1, 1));
         const gentle = S.vs > -7 && Math.abs(bank) < 20 * DEG && pitch > -10 * DEG && pitch < 25 * DEG;
         if (gentle || S.onGround) {
+          if (!S.onGround) playTouchdown();
           S.onGround = true;
           carto.height = S.groundH + P.gearHeight;
           S.pos = C.Cartographic.toCartesian(carto);
@@ -491,6 +497,7 @@
     } else S.agl = undefined;
   }
   function crash() {
+    if (!S.crashed) playCrash();
     S.crashed = true;
     msg.innerHTML = '💥 추락했습니다<br><span style="font-size:16px">R 키 또는 [재시작]으로 다시 출발</span>';
     msg.style.display = 'block';
@@ -635,11 +642,20 @@
     ctx.beginPath(); ctx.moveTo(cx, 72); ctx.lineTo(cx - 6, 80); ctx.lineTo(cx + 6, 80); ctx.closePath(); ctx.fill();
     ctx.textAlign = 'center'; ctx.font = '600 14px Consolas, monospace';
     ctx.fillText(hdg.toFixed(0).padStart(3, '0') + '°', cx, 92);
+    // 목적지 방위 표시 (분홍 마름모)
+    if (NAV.brg !== undefined) {
+      const rel = ((NAV.brg - hdg + 540) % 360) - 180, bx = cx + clamp(rel, -38, 38) * 4;
+      ctx.save(); ctx.fillStyle = '#ff3fc8';
+      ctx.beginPath(); ctx.moveTo(bx, 60); ctx.lineTo(bx + 6, 66); ctx.lineTo(bx, 72); ctx.lineTo(bx - 6, 66); ctx.closePath(); ctx.fill();
+      ctx.font = '600 12px "Malgun Gothic", sans-serif';
+      ctx.fillText('목적지 ' + (NAV.dist / 1000).toFixed(1) + ' km', cx, 110);
+      ctx.restore();
+    }
 
     // 경고
     ctx.font = '700 20px "Malgun Gothic", sans-serif';
     if (S.stall && !S.crashed && (Date.now() / 300 | 0) % 2) { ctx.fillStyle = '#ff4d4d'; ctx.fillText('STALL 실속', cx, cy - H * 0.22); }
-    if (S.agl !== undefined && S.agl < 150 && S.vs < -15 && !S.crashed) { ctx.fillStyle = '#ffb02e'; ctx.fillText('PULL UP', cx, cy + H * 0.2); }
+    if (S.pullUp && !S.crashed) { ctx.fillStyle = '#ffb02e'; ctx.fillText('PULL UP', cx, cy + H * 0.2); }
     if (S.onGround && !S.crashed) { ctx.fillStyle = '#9fe8ff'; ctx.fillText('지상', cx, cy + H * 0.2); }
     if (S.paused) { ctx.fillStyle = '#fff'; ctx.fillText('일시정지', cx, cy - H * 0.28); }
     ctx.fillStyle = green;
@@ -666,6 +682,253 @@
     $('throttle').querySelector('.fill').style.height = `calc(${S.throttle * 100}% - 6px)`;
   }
 
+  // ---------- 내비게이션 미니맵 (좌측 상단) ----------
+  // API 키가 있으면 Google 지도(Maps JavaScript API), 없거나 실패하면 Esri 타일을 캔버스에 직접 그린다.
+  // 두 지도 모두 웹 메르카토르(256px 타일)라서 같은 좌표 계산으로 비행기·항적·목적지를 겹쳐 그린다.
+  const NAV = { z: 12, gmap: null, mode: 'tile', sat: false, dest: null, track: [], lastTrack: 0,
+    cLat: 0, cLon: 0, gx: 0, gy: 0, tiles: new Map(), lat: 0, lon: 0, hdg: 0, ready: false };
+  const navCv = $('navCv'), nctx = navCv.getContext('2d');
+  const tileUrl = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/${NAV.sat ? 'World_Imagery' : 'World_Street_Map'}/MapServer/tile/${z}/${y}/${x}`;
+  const merc = (lat, lon, z) => {
+    const s = 256 * 2 ** z, sl = clamp(Math.sin(lat * DEG), -0.9999, 0.9999);
+    return { x: (lon + 180) / 360 * s, y: (0.5 - Math.log((1 + sl) / (1 - sl)) / (4 * Math.PI)) * s };
+  };
+  const unmerc = (x, y, z) => {
+    const s = 256 * 2 ** z, n = Math.PI - 2 * Math.PI * y / s;
+    return { lat: Math.atan(Math.sinh(n)) / DEG, lon: x / s * 360 - 180 };
+  };
+  function gcDist(a, b) { // 대권 거리 m, 초기 방위 °
+    const p1 = a.lat * DEG, p2 = b.lat * DEG, dl = (b.lon - a.lon) * DEG;
+    const h = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+    const brg = Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl)) / DEG;
+    return { d: 2 * 6371000 * Math.asin(Math.sqrt(h)), brg: (brg + 360) % 360 };
+  }
+  async function initNav(key) {
+    $('nav').style.display = 'block';
+    NAV.z = AC.kind === 'light' ? 13 : 11;
+    const r = navCv.getBoundingClientRect();
+    navCv.width = r.width * dpr; navCv.height = r.height * dpr;
+    if (key) {
+      window.gm_authFailure = () => navFallback('Google 지도 인증 실패 → Esri 지도로 표시');
+      try {
+        await loadGoogleMaps(key);
+        NAV.gmap = new google.maps.Map($('navMap'), {
+          center: { lat: S.loc.lat, lng: S.loc.lon }, zoom: NAV.z, mapTypeId: 'roadmap',
+          disableDefaultUI: true, gestureHandling: 'none', keyboardShortcuts: false, clickableIcons: false,
+        });
+        NAV.mode = 'google';
+      } catch (err) { navFallback(err.message + ' → Esri 지도로 표시'); }
+    }
+    NAV.ready = true;
+    navCv.addEventListener('pointerdown', (e) => {
+      const b = navCv.getBoundingClientRect(), c = merc(NAV.cLat, NAV.cLon, NAV.z);
+      NAV.dest = unmerc(c.x + e.clientX - b.left - b.width / 2, c.y + e.clientY - b.top - b.height / 2, NAV.z);
+      e.preventDefault();
+    });
+    navCv.addEventListener('wheel', (e) => { navZoom(-Math.sign(e.deltaY)); e.preventDefault(); e.stopPropagation(); }, { passive: false });
+    $('navIn').onclick = () => navZoom(1);
+    $('navOut').onclick = () => navZoom(-1);
+    $('navClear').onclick = () => { NAV.dest = null; };
+    $('navType').onclick = () => {
+      NAV.sat = !NAV.sat;
+      $('navType').textContent = NAV.sat ? '지도' : '위성';
+      if (NAV.gmap) NAV.gmap.setMapTypeId(NAV.sat ? 'hybrid' : 'roadmap');
+      NAV.tiles.clear();
+    };
+  }
+  function navFallback(why) {
+    console.warn(why);
+    NAV.mode = 'tile'; NAV.gmap = null;
+    $('navMap').innerHTML = ''; $('navMap').style.display = 'none';
+    NAV.note = why;
+  }
+  function navZoom(d) {
+    NAV.z = clamp(NAV.z + d, 4, 17);
+    if (NAV.gmap) NAV.gmap.setZoom(NAV.z);
+  }
+  function getTile(z, x, y) {
+    const k = `${NAV.sat ? 's' : 'm'}/${z}/${x}/${y}`;
+    let img = NAV.tiles.get(k);
+    if (!img) {
+      if (NAV.tiles.size > 400) NAV.tiles.clear();
+      img = new Image(); img.src = tileUrl(z, x, y); NAV.tiles.set(k, img);
+    }
+    return img;
+  }
+  function updateNav(now) {
+    if (!NAV.ready) return;
+    const carto = C.Cartographic.fromCartesian(S.pos);
+    NAV.lat = carto.latitude / DEG; NAV.lon = carto.longitude / DEG;
+    const { e, n } = enu(S.pos);
+    NAV.hdg = (Math.atan2(dot(S.f, e), dot(S.f, n)) / DEG + 360) % 360;
+    if (now - NAV.lastTrack > 1000) {
+      NAV.lastTrack = now;
+      const lp = NAV.track[NAV.track.length - 1];
+      if (!lp || Math.abs(lp.lat - NAV.lat) + Math.abs(lp.lon - NAV.lon) > 1e-5) NAV.track.push({ lat: NAV.lat, lon: NAV.lon });
+      if (NAV.track.length > 1500) NAV.track.shift();
+    }
+    // 지도 중심 = 비행기. Google 지도는 1px 이상 움직였을 때만 갱신
+    const p = merc(NAV.lat, NAV.lon, NAV.z);
+    if (NAV.gmap) {
+      if (Math.abs(p.x - NAV.gx) >= 1 || Math.abs(p.y - NAV.gy) >= 1 || NAV.gz !== NAV.z) {
+        NAV.gmap.moveCamera({ center: { lat: NAV.lat, lng: NAV.lon }, zoom: NAV.z });
+        NAV.gx = p.x; NAV.gy = p.y; NAV.gz = NAV.z; NAV.cLat = NAV.lat; NAV.cLon = NAV.lon;
+      }
+    } else { NAV.cLat = NAV.lat; NAV.cLon = NAV.lon; }
+    drawNav();
+  }
+  function drawNav() {
+    const W = navCv.width / dpr, H = navCv.height / dpr, z = NAV.z;
+    const c = merc(NAV.cLat, NAV.cLon, z), x0 = c.x - W / 2, y0 = c.y - H / 2;
+    const px = (lat, lon) => { const m = merc(lat, lon, z); return [m.x - x0, m.y - y0]; };
+    nctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    nctx.clearRect(0, 0, W, H);
+    if (NAV.mode === 'tile') {
+      const nT = 2 ** z;
+      for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + H) / 256); ty++) {
+        if (ty < 0 || ty >= nT) continue;
+        for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + W) / 256); tx++) {
+          const img = getTile(z, ((tx % nT) + nT) % nT, ty);
+          if (img.complete && img.naturalWidth) nctx.drawImage(img, tx * 256 - x0, ty * 256 - y0);
+        }
+      }
+    }
+    // 항적
+    if (NAV.track.length > 1) {
+      nctx.strokeStyle = 'rgba(0,140,255,.9)'; nctx.lineWidth = 2.5; nctx.beginPath();
+      NAV.track.forEach((t, i) => { const [x, y] = px(t.lat, t.lon); i ? nctx.lineTo(x, y) : nctx.moveTo(x, y); });
+      nctx.lineTo(...px(NAV.lat, NAV.lon)); nctx.stroke();
+    }
+    const [ax, ay] = px(NAV.lat, NAV.lon);
+    // 목적지
+    let info;
+    if (NAV.dest) {
+      const [dx, dy] = px(NAV.dest.lat, NAV.dest.lon);
+      nctx.strokeStyle = '#ff3fc8'; nctx.lineWidth = 2; nctx.setLineDash([6, 5]);
+      nctx.beginPath(); nctx.moveTo(ax, ay); nctx.lineTo(dx, dy); nctx.stroke(); nctx.setLineDash([]);
+      const ex = clamp(dx, 8, W - 8), ey = clamp(dy, 8, H - 8);
+      nctx.fillStyle = '#ff3fc8'; nctx.strokeStyle = '#fff'; nctx.lineWidth = 1.5;
+      nctx.beginPath(); nctx.arc(ex, ey, 6, 0, 7); nctx.fill(); nctx.stroke();
+      const g = gcDist({ lat: NAV.lat, lon: NAV.lon }, NAV.dest);
+      NAV.brg = g.brg; NAV.dist = g.d;
+      let turn = ((g.brg - NAV.hdg + 540) % 360) - 180;
+      const eta = S.speed > 5 ? g.d / S.speed : Infinity;
+      const etaTxt = isFinite(eta) ? (eta > 3600 ? (eta / 3600).toFixed(1) + '시간' : Math.round(eta / 60) + '분') : '--';
+      info = g.d < 800 ? '<b>🎯 목적지 도착!</b>' :
+        `<b>목적지</b> ${(g.d / 1000).toFixed(1)} km · 방위 ${g.brg.toFixed(0).padStart(3, '0')}° · 약 ${etaTxt}<br>` +
+        (Math.abs(turn) < 5 ? '정면 방향 유지' : (turn > 0 ? '오른쪽' : '왼쪽') + `으로 ${Math.abs(turn).toFixed(0)}° 선회`);
+    } else {
+      NAV.brg = undefined;
+      info = '지도를 클릭하면 목적지를 설정합니다.<br>' +
+        `${NAV.lat.toFixed(4)}°, ${NAV.lon.toFixed(4)}° · 확대 ${z}`;
+    }
+    if (NAV.note) info += `<br><small style="color:#ffb02e">${NAV.note}</small>`;
+    if (info !== NAV.lastInfo) { $('navInfo').innerHTML = info; NAV.lastInfo = info; }
+    // 비행기 아이콘
+    nctx.save(); nctx.translate(ax, ay); nctx.rotate(NAV.hdg * DEG);
+    nctx.fillStyle = '#ffd400'; nctx.strokeStyle = '#000'; nctx.lineWidth = 1.2;
+    nctx.beginPath();
+    nctx.moveTo(0, -11); nctx.lineTo(2, -4); nctx.lineTo(10, 1); nctx.lineTo(10, 3); nctx.lineTo(2, 1);
+    nctx.lineTo(1.5, 7); nctx.lineTo(4.5, 9.5); nctx.lineTo(4.5, 11); nctx.lineTo(0, 9.5);
+    nctx.lineTo(-4.5, 11); nctx.lineTo(-4.5, 9.5); nctx.lineTo(-1.5, 7); nctx.lineTo(-2, 1);
+    nctx.lineTo(-10, 3); nctx.lineTo(-10, 1); nctx.lineTo(-2, -4); nctx.closePath();
+    nctx.fill(); nctx.stroke(); nctx.restore();
+    // 북쪽 표시
+    nctx.fillStyle = 'rgba(10,25,40,.8)'; nctx.beginPath(); nctx.arc(W - 16, 16, 11, 0, 7); nctx.fill();
+    nctx.fillStyle = '#fff'; nctx.font = '700 12px sans-serif'; nctx.textAlign = 'center'; nctx.textBaseline = 'middle';
+    nctx.fillText('N', W - 16, 16.5);
+    nctx.font = '10px sans-serif'; nctx.textAlign = 'left'; nctx.fillStyle = 'rgba(0,0,0,.75)';
+    nctx.fillText(NAV.mode === 'google' ? '' : '© Esri', 4, H - 7);
+  }
+
+  // ---------- 사운드 (Web Audio 합성, 외부 파일 없음) ----------
+  const SND = { ctx: null, on: localStorage.getItem('flightsim.sound') !== 'off' };
+  function initAudio() {
+    if (SND.ctx) { SND.ctx.resume(); return; }
+    const ACtx = window.AudioContext || window.webkitAudioContext;
+    if (!ACtx) return;
+    const ac = new ACtx();
+    SND.ctx = ac;
+    const master = ac.createGain(); master.gain.value = SND.on ? 0.8 : 0; master.connect(ac.destination);
+    SND.master = master;
+    const buf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    SND.buf = buf;
+    const noise = () => { const s = ac.createBufferSource(); s.buffer = buf; s.loop = true; s.start(); return s; };
+    const osc = (type, f) => { const o = ac.createOscillator(); o.type = type; o.frequency.value = f; o.start(); return o; };
+    const filt = (type, f, q = 0.7) => { const b = ac.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+    const gain = () => { const g = ac.createGain(); g.gain.value = 0; return g; };
+    const link = (...n) => { for (let i = 0; i < n.length - 1; i++) n[i].connect(n[i + 1]); n[n.length - 1].connect(master); };
+    // 제트 엔진 굉음 + 팬 휘슬
+    SND.roarF = filt('lowpass', 400); SND.roarG = gain(); link(noise(), SND.roarF, SND.roarG);
+    SND.whine = osc('sawtooth', 1500); SND.whineF = filt('bandpass', 2000, 4); SND.whineG = gain(); link(SND.whine, SND.whineF, SND.whineG);
+    // 프로펠러: 블레이드 통과 주파수의 톱니파 + 반 주파수 사각파
+    SND.prop = osc('sawtooth', 60); SND.prop2 = osc('square', 30); SND.propF = filt('lowpass', 600); SND.propG = gain();
+    SND.prop.connect(SND.propF); SND.prop2.connect(SND.propF); link(SND.propF, SND.propG);
+    // 바람 소리
+    SND.windF = filt('bandpass', 600, 0.6); SND.windG = gain(); link(noise(), SND.windF, SND.windG);
+    // 경보음
+    SND.alarm = osc('square', 440); SND.alarmF = filt('lowpass', 2500); SND.alarmG = gain(); link(SND.alarm, SND.alarmF, SND.alarmG);
+    updateSoundButton();
+  }
+  function updateAudio() {
+    if (!SND.ctx) return;
+    const t = SND.ctx.currentTime;
+    const set = (p, v, T = 0.08) => p.setTargetAtTime(v, t, T);
+    const run = !S.paused && !S.crashed;
+    const thr = run ? S.throttle : 0;
+    const vol = S.view === 'external' ? 1 : 0.55;        // 조종석 안에서는 엔진이 작게 들림
+    const spd = clamp(S.speed / AC.vMax, 0, 1.2);
+    if (AC.kind === 'light') {
+      const f = 40 + 65 * thr;
+      set(SND.prop.frequency, f); set(SND.prop2.frequency, f / 2);
+      set(SND.propF.frequency, 350 + 900 * thr);
+      set(SND.propG.gain, run ? (0.07 + 0.13 * thr) * vol : 0);
+      set(SND.roarF.frequency, 300 + 500 * thr); set(SND.roarG.gain, run ? (0.04 + 0.06 * thr) * vol : 0);
+      set(SND.whineG.gain, 0);
+    } else {
+      set(SND.propG.gain, 0);
+      set(SND.roarF.frequency, 250 + 1300 * thr); set(SND.roarG.gain, run ? (0.12 + 0.4 * thr) * vol : 0);
+      const wf = 1200 + 2800 * thr;
+      set(SND.whine.frequency, wf, 0.4); set(SND.whineF.frequency, wf, 0.4);
+      set(SND.whineG.gain, run ? (0.015 + 0.03 * thr) * vol : 0);
+    }
+    set(SND.windF.frequency, 300 + 1400 * spd);
+    set(SND.windG.gain, run ? 0.35 * spd * spd * (S.view === 'cockpit' ? 0.7 : 1) : 0);
+    let a = 0, f = 440;
+    const ms = Date.now();
+    if (run && S.stall) { f = 400; a = (ms / 220 | 0) % 2 ? 0.06 : 0; }
+    else if (run && S.pullUp) { f = 900; a = (ms / 120 | 0) % 2 ? 0.05 : 0; }
+    set(SND.alarm.frequency, f, 0.005); set(SND.alarmG.gain, a, 0.01);
+  }
+  function playCrash() {
+    if (!SND.ctx) return;
+    const ac = SND.ctx, t = ac.currentTime;
+    const s = ac.createBufferSource(); s.buffer = SND.buf;
+    const f = ac.createBiquadFilter(); f.type = 'lowpass';
+    f.frequency.setValueAtTime(2500, t); f.frequency.exponentialRampToValueAtTime(80, t + 2);
+    const g = ac.createGain(); g.gain.setValueAtTime(1.2, t); g.gain.exponentialRampToValueAtTime(0.001, t + 2.2);
+    s.connect(f); f.connect(g); g.connect(SND.master); s.start(t); s.stop(t + 2.3);
+  }
+  function playTouchdown() {
+    if (!SND.ctx) return;
+    const ac = SND.ctx, t = ac.currentTime;
+    const s = ac.createBufferSource(); s.buffer = SND.buf;
+    const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 900; f.Q.value = 1.5;
+    const g = ac.createGain(); g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+    s.connect(f); f.connect(g); g.connect(SND.master); s.start(t); s.stop(t + 0.4);
+  }
+  function toggleSound() {
+    SND.on = !SND.on;
+    localStorage.setItem('flightsim.sound', SND.on ? 'on' : 'off');
+    if (SND.master) SND.master.gain.setTargetAtTime(SND.on ? 0.8 : 0, SND.ctx.currentTime, 0.05);
+    updateSoundButton();
+  }
+  function updateSoundButton() {
+    $('btnSound').textContent = '소리: ' + (SND.on ? '켬' : '끔');
+    $('btnSound').classList.toggle('on', SND.on);
+  }
+
   // ---------- 메인 루프 ----------
   let last = performance.now();
   function tick() {
@@ -678,6 +941,8 @@
     updatePlaneMatrix();
     updateCamera(dt);
     drawHUD();
+    updateNav(now);
+    updateAudio();
   }
 
   // ---------- 시작 ----------
@@ -688,6 +953,7 @@
     const loc = LOCATIONS[+$('startLoc').value];
     $('selLoc').value = $('startLoc').value;
     $('start').style.display = 'none';
+    initAudio(); // 클릭(사용자 동작) 안에서 오디오를 켜야 브라우저가 허용한다
 
     viewer = new C.Viewer('cesium', {
       baseLayer: false, animation: false, timeline: false, geocoder: false, homeButton: false,
@@ -757,10 +1023,11 @@
     buildPlane();
     resetFlight(loc);
     updateStatus();
+    initNav(useGoogle ? key : '');
     scene.preUpdate.addEventListener(tick);
   }
 
-  window.__flightSim = S; // 디버깅용
+  window.__flightSim = S; window.__flightSnd = SND; // 디버깅용
   applyAircraft(AC);
   fillLocationSelects();
   resize();
@@ -770,4 +1037,5 @@
   $('goGoogle').onclick = () => start(true);
   $('goFlat').onclick = () => start(false);
   $('btnPick').onclick = openPicker;
+  updateSoundButton();
 })();
