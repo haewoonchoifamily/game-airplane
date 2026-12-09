@@ -72,11 +72,62 @@
   const hud = $('hud'), ctx = hud.getContext('2d');
   const msg = $('msg'), statusEl = $('status');
   let viewer, planePrim, tileset = null;
+  // 3D 지형: ArcGIS World Elevation (API 키 불필요)
+  const ELEV_URL = 'https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer';
+  let terrainProvider = null, terrainOn = false;
 
   function fillLocationSelects() {
     for (const sel of [$('selLoc'), $('startLoc')]) {
       LOCATIONS.forEach((l, i) => sel.add(new Option(l.name, i)));
     }
+  }
+
+  // ---------- 구글 지도에서 출발 위치 선택 (Maps JavaScript API, 입력한 API 키 사용) ----------
+  let pickMap = null, pickMarker = null, mapsLoading = null, customIdx = -1;
+  function loadGoogleMaps(key) {
+    if (window.google && window.google.maps) return Promise.resolve();
+    if (mapsLoading) return mapsLoading;
+    mapsLoading = new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}`;
+      s.async = true;
+      s.onload = res;
+      s.onerror = () => { mapsLoading = null; rej(new Error('Google 지도를 불러오지 못했습니다.')); };
+      document.head.appendChild(s);
+    });
+    return mapsLoading;
+  }
+  async function openPicker() {
+    const key = $('apiKey').value.trim();
+    $('pickBox').style.display = 'block';
+    if (!key) { $('pickInfo').textContent = '지도를 쓰려면 위에 Google Maps API 키(Maps JavaScript API 사용 설정)를 입력하세요.'; return; }
+    try { await loadGoogleMaps(key); } catch (err) { $('pickInfo').textContent = err.message; return; }
+    if (!pickMap) {
+      pickMap = new google.maps.Map($('pickMap'), {
+        center: { lat: 37.52, lng: 126.9 }, zoom: 9, mapTypeId: 'hybrid',
+        streetViewControl: false, fullscreenControl: false, mapTypeControl: false,
+      });
+      pickMap.addListener('click', (e) => setPicked(e.latLng.lat(), e.latLng.lng()));
+    }
+    $('pickInfo').textContent = '지도를 클릭하면 그 위치가 출발 위치가 됩니다.';
+  }
+  function setPicked(lat, lon) {
+    if (!pickMarker) pickMarker = new google.maps.Marker({ map: pickMap });
+    pickMarker.setPosition({ lat, lng: lon });
+    const name = `지도 선택 (${lat.toFixed(3)}, ${lon.toFixed(3)})`;
+    const loc = { name, lon, lat, alt: 450, hdg: 75, custom: true };
+    if (customIdx < 0) {
+      LOCATIONS.push(loc);
+      customIdx = LOCATIONS.length - 1;
+      for (const sel of [$('selLoc'), $('startLoc')]) sel.add(new Option(name, customIdx));
+    } else {
+      LOCATIONS[customIdx] = loc;
+      for (const sel of [$('selLoc'), $('startLoc')]) {
+        [...sel.options].find((o) => +o.value === customIdx).text = name;
+      }
+    }
+    $('startLoc').value = String(customIdx);
+    $('pickInfo').textContent = '선택됨: ' + name + ' — 아래 "시작"으로 출발하세요.';
   }
 
   // ---------- 비행기 모델 (박스 조합 프리미티브) ----------
@@ -135,6 +186,37 @@
     viewer.clock.shouldAnimate = false;
   }
 
+  // ---------- 조이스틱(게임패드) ----------
+  // 축 규약은 마우스 조종간과 같다: 오른쪽/아래 = +
+  // 왼쪽 스틱 = 롤/피치, 오른쪽 스틱 X = 요, 오른쪽 스틱 Y = 스로틀(위로 = 증가)
+  // Start = 일시정지, Y = 시점 전환
+  const PAD_DZ = 0.12;
+  const padShape = (v) => {
+    if (Math.abs(v) < PAD_DZ) return 0;
+    const a = (Math.abs(v) - PAD_DZ) / (1 - PAD_DZ), s = Math.sign(v);
+    return s * (0.45 * a + 0.55 * a * a);
+  };
+  const pad = { x: 0, y: 0, yaw: 0, thr: 0, on: false, prev: [] };
+  function readPad() {
+    const list = navigator.getGamepads ? navigator.getGamepads() : [];
+    let gp = null;
+    for (const g of list) if (g && g.connected) { gp = g; break; }
+    pad.on = !!gp;
+    if (!gp) { pad.x = pad.y = pad.yaw = pad.thr = 0; return; }
+    const a = gp.axes;
+    pad.x = padShape(a[0] || 0);
+    pad.y = padShape(a[1] || 0);
+    pad.yaw = padShape(a[2] || 0);
+    pad.thr = -padShape(a[3] || 0);
+    const edge = (i) => {
+      const p = !!(gp.buttons[i] && gp.buttons[i].pressed), was = pad.prev[i];
+      pad.prev[i] = p;
+      return p && !was;
+    };
+    if (edge(9)) togglePause();
+    if (edge(3)) toggleView();
+  }
+
   // ---------- 입력 ----------
   function stickInput() {
     if (!S.stickActive) return { x: 0, y: 0 };
@@ -171,6 +253,7 @@
         case 'KeyP': case 'Space': togglePause(); e.preventDefault(); break;
         case 'KeyR': resetFlight(); break;
         case 'KeyI': toggleInvert(); break;
+        case 'KeyT': toggleTerrain(); break;
         case 'KeyH': $('help').classList.toggle('hidden'); break;
         case 'KeyF': document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); break;
         case 'Escape': S.stickActive = false; break;
@@ -191,6 +274,7 @@
     $('btnPause').onclick = togglePause;
     $('btnReset').onclick = () => resetFlight();
     $('btnHelp').onclick = () => $('help').classList.toggle('hidden');
+    $('btnTerrain').onclick = toggleTerrain;
     $('selLoc').onchange = (e) => { resetFlight(LOCATIONS[+e.target.value]); e.target.blur(); };
   }
   function toggleView() {
@@ -202,6 +286,14 @@
     S.invert = !S.invert;
     $('btnInvert').textContent = '마우스 상하 반전: ' + (S.invert ? '켬' : '끔');
     $('btnInvert').classList.toggle('on', S.invert);
+  }
+  function toggleTerrain() {
+    if (!terrainProvider) { statusEl.textContent = '3D 지형을 사용할 수 없습니다 (위성사진 모드에서만, 로딩 성공 시)'; return; }
+    terrainOn = !terrainOn;
+    viewer.terrainProvider = terrainOn ? terrainProvider : new C.EllipsoidTerrainProvider();
+    $('btnTerrain').textContent = '지형: ' + (terrainOn ? '3D' : '평지');
+    $('btnTerrain').classList.toggle('on', terrainOn);
+    statusEl.textContent = '배경: Esri 위성사진' + (terrainOn ? ' + 3D 지형' : ' (평지)');
   }
   function togglePause() {
     S.paused = !S.paused;
@@ -228,11 +320,12 @@
     const k = S.keys;
     if (k.KeyW || k.ShiftLeft) S.throttle = clamp(S.throttle + 0.4 * dt, 0, 1);
     if (k.KeyS || k.ControlLeft) S.throttle = clamp(S.throttle - 0.4 * dt, 0, 1);
+    S.throttle = clamp(S.throttle + pad.thr * 0.6 * dt, 0, 1);
 
     const stick = stickInput();
-    const pitchIn = (S.invert ? 1 : -1) * stick.y;          // 기본: 마우스 위 = 기수 상승
-    const rollIn = S.rudderHeld ? 0 : stick.x;
-    let yawIn = S.rudderHeld ? stick.x : 0;
+    const pitchIn = (S.invert ? 1 : -1) * clamp(stick.y + pad.y, -1, 1); // 기본: 위 = 기수 상승
+    const rollIn = clamp((S.rudderHeld ? 0 : stick.x) + pad.x, -1, 1);
+    let yawIn = (S.rudderHeld ? stick.x : 0) + pad.yaw;
     if (k.KeyQ || k.KeyA) yawIn -= 1;
     if (k.KeyE || k.KeyD) yawIn += 1;
     yawIn = clamp(yawIn, -1, 1);
@@ -451,7 +544,8 @@
     ctx.fillStyle = green;
 
     // 가상 조종간 표시
-    const st = stickInput(), sx = W - 140, sy = H - 150, sz = 90;
+    const st0 = stickInput(), sx = W - 140, sy = H - 150, sz = 90;
+    const st = { x: clamp(st0.x + pad.x, -1, 1), y: clamp(st0.y + pad.y, -1, 1) };
     ctx.strokeStyle = S.stickActive ? green : 'rgba(200,200,200,.6)';
     ctx.strokeRect(sx, sy, sz, sz);
     ctx.beginPath(); ctx.moveTo(sx + sz / 2, sy); ctx.lineTo(sx + sz / 2, sy + sz); ctx.moveTo(sx, sy + sz / 2); ctx.lineTo(sx + sz, sy + sz / 2); ctx.stroke();
@@ -460,6 +554,7 @@
     ctx.fillStyle = green; ctx.font = '11px "Malgun Gothic", sans-serif'; ctx.textAlign = 'center';
     ctx.fillText(S.stickActive ? (S.rudderHeld ? '요(방향타) 조종' : '피치 / 롤 조종') : '클릭하면 조종 시작', sx + sz / 2, sy + sz + 14);
     ctx.fillText('스로틀 ' + Math.round(S.throttle * 100) + '%', sx + sz / 2, sy + sz + 30);
+    if (pad.on) ctx.fillText('🎮 조이스틱 사용 중', sx + sz / 2, sy + sz + 46);
 
     // 마우스 조준점
     if (S.stickActive) {
@@ -477,6 +572,7 @@
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     S.frame++;
+    readPad();
     if (!S.paused && !S.crashed) physics(dt);
     updatePlaneMatrix();
     updateCamera(dt);
@@ -503,6 +599,7 @@
     viewer.cesiumWidget.creditContainer.style.cssText += ';left:auto;right:10px;bottom:4px';
 
     let mode = 'Esri 위성사진 (평지)';
+    $('btnTerrain').style.display = 'none';
     if (useGoogle && key) {
       try {
         statusEl.textContent = '구글 3D 타일 불러오는 중…';
@@ -523,8 +620,36 @@
         url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
         maximumLevel: 19, credit: 'Imagery © Esri, Maxar, Earthstar Geographics',
       }));
+      mode = 'Esri 위성사진';
+      try {
+        statusEl.textContent = '3D 지형 준비 중…';
+        terrainProvider = await C.ArcGISTiledElevationTerrainProvider.fromUrl(ELEV_URL);
+      } catch (err) {
+        console.error(err);
+        terrainProvider = null;
+      }
+      if (terrainProvider && $('terrain').checked) {
+        viewer.terrainProvider = terrainProvider;
+        terrainOn = true;
+        mode += ' + 3D 지형';
+      } else if (!terrainProvider) {
+        mode += ' (평지, 지형 로딩 실패)';
+      } else {
+        mode += ' (평지)';
+      }
+      $('btnTerrain').style.display = '';
+      $('btnTerrain').textContent = '지형: ' + (terrainOn ? '3D' : '평지');
+      $('btnTerrain').classList.toggle('on', terrainOn);
     }
     statusEl.textContent = '배경: ' + mode;
+
+    // 지도에서 고른 위치는 지형 높이 위에서 시작하도록 고도를 보정
+    if (loc.custom && terrainOn && terrainProvider) {
+      try {
+        const [c] = await C.sampleTerrainMostDetailed(terrainProvider, [C.Cartographic.fromDegrees(loc.lon, loc.lat)]);
+        loc.alt = Math.max(loc.alt, (c.height || 0) + 300);
+      } catch (err) { console.error(err); }
+    }
 
     buildPlane();
     resetFlight(loc);
@@ -539,4 +664,5 @@
   $('apiKey').value = localStorage.getItem('flightsim.gmapsKey') || '';
   $('goGoogle').onclick = () => start(true);
   $('goFlat').onclick = () => start(false);
+  $('btnPick').onclick = openPicker;
 })();

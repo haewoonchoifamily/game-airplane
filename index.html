@@ -54,6 +54,7 @@
   <button id="btnPause" title="P">일시정지</button>
   <button id="btnReset" title="R">재시작</button>
   <select id="selLoc" title="출발 위치"></select>
+  <button id="btnTerrain" title="T" style="display:none">지형: 3D</button>
   <button id="btnHelp" title="H">도움말</button>
 </div>
 
@@ -65,7 +66,8 @@
   · <b>오른쪽 버튼을 누른 채</b> 좌우 = <b>요(방향타)</b><br>
   · <b>휠</b> = 스로틀 (왼쪽 막대를 끌어도 됨)<br>
   화면 중앙에서 멀어질수록 회전이 빨라집니다.<br>
-  <b>키보드</b>: C 시점 전환 · W/S 스로틀 · Q/E 요 · P 일시정지 · R 재시작 · I 상하 반전 · F 전체화면 · H 도움말<br>
+  <b>키보드</b>: C 시점 전환 · W/S 스로틀 · Q/E 요 · P 일시정지 · R 재시작 · I 상하 반전 · T 지형 3D/평지 · F 전체화면 · H 도움말<br>
+  <b>조이스틱</b>: 왼쪽 스틱 = 롤/피치 · 오른쪽 스틱 X = 요 · 오른쪽 스틱 Y = 스로틀 · Start = 일시정지 · Y = 시점 전환<br>
   <b>외부 시점</b>: 방향키 = 카메라 회전 · Z/X = 확대/축소
 </div>
 
@@ -82,7 +84,14 @@
     </label>
     <label style="display:flex;gap:6px;align-items:center;margin-top:8px"><input id="remember" type="checkbox" checked>
       <small>이 브라우저에 키 저장 (localStorage, 외부로 전송되지 않음)</small></label>
+    <label style="display:flex;gap:6px;align-items:center;margin-top:8px"><input id="terrain" type="checkbox" checked>
+      <small>위성사진을 3D 지형으로 표시 (ArcGIS 지형 데이터, 키 불필요)</small></label>
     <label>출발 위치 <select id="startLoc"></select></label>
+    <div class="row"><button class="btn" id="btnPick">🗺 구글 지도에서 선택</button></div>
+    <div id="pickBox" style="display:none;margin-top:10px">
+      <div id="pickMap" style="height:260px;border-radius:8px;border:1px solid #3c6a88"></div>
+      <small id="pickInfo">지도를 클릭하면 그 위치가 출발 위치가 됩니다.</small>
+    </div>
     <div class="row">
       <button class="btn primary" id="goGoogle">구글 3D 지도로 시작</button>
       <button class="btn" id="goFlat">키 없이 시작 (위성사진·평지)</button>
