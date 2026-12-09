@@ -53,6 +53,7 @@
   <button id="btnInvert" title="I">마우스 상하 반전: 끔</button>
   <button id="btnPause" title="P">일시정지</button>
   <button id="btnReset" title="R">재시작</button>
+  <select id="selAc" title="기종"></select>
   <select id="selLoc" title="출발 위치"></select>
   <button id="btnTerrain" title="T" style="display:none">지형: 3D</button>
   <button id="btnHelp" title="H">도움말</button>
@@ -86,6 +87,7 @@
       <small>이 브라우저에 키 저장 (localStorage, 외부로 전송되지 않음)</small></label>
     <label style="display:flex;gap:6px;align-items:center;margin-top:8px"><input id="terrain" type="checkbox" checked>
       <small>위성사진을 3D 지형으로 표시 (ArcGIS 지형 데이터, 키 불필요)</small></label>
+    <label>기종 <select id="startAc"></select></label>
     <label>출발 위치 <select id="startLoc"></select></label>
     <div class="row"><button class="btn" id="btnPick">🗺 구글 지도에서 선택</button></div>
     <div id="pickBox" style="display:none;margin-top:10px">

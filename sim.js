@@ -20,16 +20,35 @@
     { name: '그랜드캐니언', lon: -112.20, lat: 36.07, alt: 2700, hdg: 80 },
   ];
 
-  // ---------- 기체 성능(아케이드 모델) ----------
-  const P = {
-    thrustAcc: 9.0,      // 최대 추력 가속도 (m/s²)
-    dragK: 2.5e-4,       // 항력 계수 (a = k v²)
-    vStall: 42,          // 실속 속도 (m/s)
-    maxRoll: 2.2,        // rad/s
-    maxPitch: 1.0,
-    maxYaw: 0.5,
-    gearHeight: 1.6,     // 지면 위 기체 중심 높이
-  };
+  // ---------- 기종 (치수는 실제 기체 근삿값, 성능은 아케이드용으로 단순화) ----------
+  // thrustAcc: 최대 추력 가속도 m/s², vMax: 해면 최대속도 m/s (항력계수 산출용), vStall: 실속 m/s,
+  // v0: 출발 속도, roll/pitch/yaw: 최대 각속도 rad/s, L: 전장, span: 날개폭, D: 동체 지름
+  const AIRCRAFT = [
+    { id: 'c172', name: '세스나 172 (경비행기)', kind: 'light', L: 8.3, span: 11, D: 1.3,
+      thrustAcc: 3.2, vMax: 72, vStall: 26, v0: 55, roll: 1.6, pitch: 0.8, yaw: 0.6, tail: '#c0392b' },
+    { id: 'a320', name: 'Airbus A320', kind: 'jet', L: 37.6, span: 35.8, D: 4.0, sweep: 25, engines: [0.34],
+      thrustAcc: 3.0, vMax: 250, vStall: 62, v0: 135, roll: 0.65, pitch: 0.32, yaw: 0.2, tail: '#1f4e9c', stripe: '#1f4e9c' },
+    { id: 'b737', name: 'Boeing 737-800', kind: 'jet', L: 39.5, span: 35.8, D: 3.8, sweep: 25, engines: [0.32], winglet: true,
+      thrustAcc: 3.1, vMax: 245, vStall: 64, v0: 135, roll: 0.65, pitch: 0.32, yaw: 0.2, tail: '#16325c', stripe: '#d23b3b' },
+    { id: 'b787', name: 'Boeing 787-9', kind: 'jet', L: 62.8, span: 60.1, D: 5.8, sweep: 32, engines: [0.3],
+      thrustAcc: 2.8, vMax: 255, vStall: 66, v0: 145, roll: 0.5, pitch: 0.27, yaw: 0.16, tail: '#0f7c8c', stripe: '#0f7c8c' },
+    { id: 'b747', name: 'Boeing 747-400', kind: 'jet', L: 70.7, span: 64.4, D: 6.5, sweep: 37, engines: [0.3, 0.6], hump: true, winglet: true,
+      thrustAcc: 2.6, vMax: 262, vStall: 70, v0: 150, roll: 0.42, pitch: 0.24, yaw: 0.14, tail: '#2b3f8c', stripe: '#2b3f8c' },
+    { id: 'a380', name: 'Airbus A380', kind: 'jet', L: 72.7, span: 79.8, D: 7.1, hz: 1.22, sweep: 33, engines: [0.28, 0.55], winglet: true,
+      thrustAcc: 2.5, vMax: 260, vStall: 68, v0: 150, roll: 0.38, pitch: 0.22, yaw: 0.13, tail: '#3a2f7a', stripe: '#b8952e' },
+  ];
+  let AC = AIRCRAFT[1];
+  let P = {};
+  function applyAircraft(ac) {
+    AC = ac;
+    P = {
+      thrustAcc: ac.thrustAcc,
+      dragK: ac.thrustAcc / (ac.vMax * ac.vMax),
+      vStall: ac.vStall,
+      maxRoll: ac.roll, maxPitch: ac.pitch, maxYaw: ac.yaw,
+      gearHeight: ac.kind === 'light' ? 1.6 : ac.D * (ac.hz || 1) / 2 + ac.D * 0.45,
+    };
+  }
 
   // ---------- 상태 ----------
   const S = {
@@ -80,7 +99,18 @@
     for (const sel of [$('selLoc'), $('startLoc')]) {
       LOCATIONS.forEach((l, i) => sel.add(new Option(l.name, i)));
     }
+    for (const sel of [$('selAc'), $('startAc')]) {
+      AIRCRAFT.forEach((a, i) => sel.add(new Option(a.name, i)));
+      sel.value = String(AIRCRAFT.indexOf(AC));
+    }
   }
+  function setAircraft(i) {
+    applyAircraft(AIRCRAFT[i]);
+    $('selAc').value = String(i);
+    if (viewer) { buildPlane(); resetFlight(); updateStatus(); }
+  }
+  let bgMode = '';
+  function updateStatus() { statusEl.textContent = AC.name + ' · 배경: ' + bgMode; }
 
   // ---------- 구글 지도에서 출발 위치 선택 (Maps JavaScript API, 입력한 API 키 사용) ----------
   let pickMap = null, pickMarker = null, mapsLoading = null, customIdx = -1;
@@ -130,25 +160,92 @@
     $('pickInfo').textContent = '선택됨: ' + name + ' — 아래 "시작"으로 출발하세요.';
   }
 
-  // ---------- 비행기 모델 (박스 조합 프리미티브) ----------
-  function buildPlane() {
-    const parts = [ // [중심 x(전방), y(왼쪽), z(위)], [크기], 색
-      [[0, 0, 0], [9, 1.2, 1.2], '#e9eef2'],
-      [[5, 0, 0], [1.2, 0.8, 0.8], '#556270'],
-      [[1.8, 0, 0.75], [2.2, 0.7, 0.5], '#3a8fd0'],
-      [[0.3, 0, -0.1], [2.0, 10.6, 0.18], '#d9e0e6'],
-      [[0.3, 5.4, -0.1], [2.0, 0.3, 0.22], '#e03030'],   // 좌익단(적)
-      [[0.3, -5.4, -0.1], [2.0, 0.3, 0.22], '#20b040'],  // 우익단(녹)
-      [[-4, 0, 0.2], [1.2, 4.2, 0.12], '#d9e0e6'],
-      [[-4, 0, 1.25], [1.4, 0.16, 2.0], '#e03030'],
+  // ---------- 비행기 모델 (박스·원통 조합 프리미티브) ----------
+  // 기체 좌표: x=전방, y=왼쪽, z=위. box: d=[x,y,z 크기], cyl: x축 방향 원통(len, rf=앞 반지름, rb=뒤 반지름, sz=높이 배율)
+  const WHITE = '#eef2f5', GREY = '#b9c2ca', DARK = '#2a3038', ENGINE = '#8d969e';
+  function partsLight(ac) {
+    return [
+      { t: 'box', c: [0, 0, 0], d: [6.5, 1.15, 1.3], col: WHITE },
+      { t: 'cyl', c: [3.6, 0, -0.05], len: 1.2, rf: 0.4, rb: 0.6, col: GREY },
+      { t: 'box', c: [4.25, 0, -0.05], d: [0.08, 0.12, 1.9], col: DARK },            // 프로펠러
+      { t: 'box', c: [1.2, 0, 0.55], d: [1.6, 1.05, 0.5], col: '#4b88c8' },          // 창
+      { t: 'box', c: [0.9, 0, 0.95], d: [1.6, ac.span, 0.14], col: WHITE },          // 고익
+      { t: 'box', c: [0.9, ac.span / 2 - 0.15, 0.95], d: [1.6, 0.3, 0.16], col: '#e03030' },
+      { t: 'box', c: [0.9, -ac.span / 2 + 0.15, 0.95], d: [1.6, 0.3, 0.16], col: '#20b040' },
+      { t: 'box', c: [0.6, 1.4, 0.2], d: [0.12, 0.08, 1.6], col: GREY, roll: 35 },   // 지주
+      { t: 'box', c: [0.6, -1.4, 0.2], d: [0.12, 0.08, 1.6], col: GREY, roll: -35 },
+      { t: 'cyl', c: [-4.1, 0, 0.15], len: 2.2, rf: 0.6, rb: 0.2, col: WHITE },
+      { t: 'box', c: [-4.6, 0, 0.2], d: [1.1, 3.4, 0.1], col: WHITE },
+      { t: 'box', c: [-4.6, 0, 1.0], d: [1.3, 0.12, 1.5], col: ac.tail, pitch: -20 },
+      { t: 'box', c: [1.0, 0, -0.95], d: [0.25, 2.4, 0.08], col: DARK },             // 주 착륙장치
     ];
-    const instances = parts.map(([c, d, col]) => new C.GeometryInstance({
-      geometry: C.BoxGeometry.fromDimensions({
-        dimensions: new V3(...d), vertexFormat: C.PerInstanceColorAppearance.VERTEX_FORMAT,
-      }),
-      modelMatrix: C.Matrix4.fromTranslation(new V3(...c)),
-      attributes: { color: C.ColorGeometryInstanceAttribute.fromColor(C.Color.fromCssColorString(col)) },
-    }));
+  }
+  function partsJet(ac) {
+    const { L, span, D } = ac, R = D / 2, hz = ac.hz || 1, sw = ac.sweep * DEG;
+    const p = [];
+    const bodyLen = L * 0.66;
+    p.push({ t: 'cyl', c: [0, 0, 0], len: bodyLen, rf: R, rb: R, sz: hz, col: WHITE });
+    p.push({ t: 'cyl', c: [bodyLen / 2 + L * 0.06, 0, -R * 0.1], len: L * 0.12, rf: R * 0.18, rb: R, sz: hz, col: WHITE });
+    p.push({ t: 'cyl', c: [-bodyLen / 2 - L * 0.1, 0, R * 0.3], len: L * 0.2, rf: R, rb: R * 0.15, sz: hz * 0.9, col: WHITE });
+    p.push({ t: 'box', c: [bodyLen / 2 + L * 0.075, 0, R * 0.35 * hz], d: [L * 0.03, R * 1.1, R * 0.28], col: DARK }); // 조종석 창
+    p.push({ t: 'box', c: [0, 0, R * 0.25 * hz], d: [bodyLen, D + 0.04, R * 0.12], col: DARK });  // 객실 창 띠
+    if (ac.stripe) p.push({ t: 'box', c: [0, 0, -R * 0.25 * hz], d: [bodyLen, D + 0.05, R * 0.2], col: ac.stripe });
+    if (ac.hump) p.push({ t: 'cyl', c: [bodyLen * 0.28, 0, R * 0.55], len: L * 0.3, rf: R * 0.55, rb: R * 0.7, col: WHITE });
+
+    // 주익 (후퇴각 반영해 회전한 박스), 엔진
+    const wingX = L * 0.04, half = span / 2 - R, chord = span * 0.17, wz = -R * 0.45 * hz;
+    const along = (s) => [wingX - s * Math.tan(sw), R + s]; // 날개 시작점에서 s만큼 바깥
+    for (const side of [1, -1]) {
+      const segLen = half / Math.cos(sw);
+      p.push({ t: 'box', c: [wingX - (half / 2) * Math.tan(sw), side * (R + half / 2), wz], d: [chord * 0.75, segLen, D * 0.08],
+        col: GREY, yaw: side * ac.sweep });
+      p.push({ t: 'box', c: [wingX + chord * 0.15, side * R * 1.2, wz], d: [chord * 1.1, R * 1.4, D * 0.1], col: GREY }); // 날개 뿌리
+      if (ac.winglet) {
+        const [tx, ty] = along(half);
+        p.push({ t: 'box', c: [tx - chord * 0.15, side * ty, wz + D * 0.3], d: [chord * 0.3, D * 0.05, D * 0.6], col: ac.tail, pitch: -30 });
+      }
+      for (const fr of ac.engines) {
+        const [ex, ey] = along(half * fr);
+        const er = D * 0.28, el = D * 1.05;
+        p.push({ t: 'cyl', c: [ex + el * 0.3, side * ey, wz - er * 1.15], len: el, rf: er, rb: er * 0.75, col: ENGINE });
+        p.push({ t: 'cyl', c: [ex + el * 0.3 + el / 2 + 0.02, side * ey, wz - er * 1.15], len: 0.05, rf: er * 0.85, rb: er * 0.85, col: DARK });
+        p.push({ t: 'box', c: [ex, side * ey, wz - er * 0.45], d: [el * 0.7, D * 0.05, er * 0.9], col: GREY });
+      }
+    }
+    // 꼬리날개
+    const tx = -bodyLen / 2 - L * 0.13, hs = span * 0.18;
+    for (const side of [1, -1]) {
+      p.push({ t: 'box', c: [tx - (hs / 2) * Math.tan(sw), side * (R * 0.4 + hs / 2), R * 0.35], d: [chord * 0.45, hs / Math.cos(sw), D * 0.05],
+        col: GREY, yaw: side * ac.sweep });
+    }
+    const finH = D * 1.65 * hz;
+    p.push({ t: 'box', c: [tx - finH * 0.35, 0, R * hz * 0.6 + finH / 2], d: [chord * 0.7, D * 0.06, finH], col: ac.tail, pitch: -(ac.sweep + 8) });
+    return p;
+  }
+  function buildPlane() {
+    if (planePrim) viewer.scene.primitives.remove(planePrim);
+    const VF = C.PerInstanceColorAppearance.VERTEX_FORMAT;
+    const qAxis = (axis, deg) => C.Quaternion.fromAxisAngle(axis, deg * DEG);
+    const parts = AC.kind === 'light' ? partsLight(AC) : partsJet(AC);
+    const instances = parts.map((pt) => {
+      let q = C.Quaternion.IDENTITY.clone();
+      if (pt.yaw) q = C.Quaternion.multiply(q, qAxis(V3.UNIT_Z, pt.yaw), new C.Quaternion());
+      if (pt.pitch) q = C.Quaternion.multiply(q, qAxis(V3.UNIT_Y, pt.pitch), new C.Quaternion());
+      if (pt.roll) q = C.Quaternion.multiply(q, qAxis(V3.UNIT_X, pt.roll), new C.Quaternion());
+      let geometry, scale = new V3(1, 1, 1);
+      if (pt.t === 'box') {
+        geometry = C.BoxGeometry.fromDimensions({ dimensions: new V3(...pt.d), vertexFormat: VF });
+      } else { // 원통: 로컬 z축 → 기체 x축(전방). 로컬 x축은 기체 -z(높이) 방향이 되므로 sz는 x에 적용
+        geometry = new C.CylinderGeometry({ length: pt.len, topRadius: pt.rf, bottomRadius: pt.rb, slices: 24, vertexFormat: VF });
+        q = C.Quaternion.multiply(q, qAxis(V3.UNIT_Y, 90), new C.Quaternion());
+        scale = new V3(pt.sz || 1, 1, 1);
+      }
+      return new C.GeometryInstance({
+        geometry,
+        modelMatrix: C.Matrix4.fromTranslationRotationScale(new C.TranslationRotationScale(new V3(...pt.c), q, scale)),
+        attributes: { color: C.ColorGeometryInstanceAttribute.fromColor(C.Color.fromCssColorString(pt.col)) },
+      });
+    });
     planePrim = viewer.scene.primitives.add(new C.Primitive({
       geometryInstances: instances,
       appearance: new C.PerInstanceColorAppearance({ translucent: false }),
@@ -173,7 +270,8 @@
     S.f = add(mul(n, Math.cos(h)), mul(e, Math.sin(h)));
     S.r = sub(mul(e, Math.cos(h)), mul(n, Math.sin(h)));
     S.u = up;
-    S.speed = 110; S.sink = 0; S.throttle = 0.55;
+    S.speed = AC.v0; S.sink = 0; S.throttle = AC.kind === 'light' ? 0.75 : 0.6;
+    S.camDist = AC.kind === 'light' ? 22 : AC.span * 1.3 + 15;
     S.crashed = false; S.onGround = false; S.groundH = undefined; S.camPos = undefined;
     msg.style.display = 'none';
     setDaylight(loc.lon);
@@ -276,6 +374,7 @@
     $('btnHelp').onclick = () => $('help').classList.toggle('hidden');
     $('btnTerrain').onclick = toggleTerrain;
     $('selLoc').onchange = (e) => { resetFlight(LOCATIONS[+e.target.value]); e.target.blur(); };
+    $('selAc').onchange = (e) => { setAircraft(+e.target.value); e.target.blur(); };
   }
   function toggleView() {
     S.view = S.view === 'external' ? 'cockpit' : 'external';
@@ -293,7 +392,8 @@
     viewer.terrainProvider = terrainOn ? terrainProvider : new C.EllipsoidTerrainProvider();
     $('btnTerrain').textContent = '지형: ' + (terrainOn ? '3D' : '평지');
     $('btnTerrain').classList.toggle('on', terrainOn);
-    statusEl.textContent = '배경: Esri 위성사진' + (terrainOn ? ' + 3D 지형' : ' (평지)');
+    bgMode = 'Esri 위성사진' + (terrainOn ? ' + 3D 지형' : ' (평지)');
+    updateStatus();
   }
   function togglePause() {
     S.paused = !S.paused;
@@ -331,7 +431,7 @@
     yawIn = clamp(yawIn, -1, 1);
 
     const up = norm(V3.clone(C.Ellipsoid.WGS84.geodeticSurfaceNormal(S.pos)));
-    const eff = clamp(S.speed / 60, 0.15, 1);              // 저속에서는 조종면 효율 저하
+    const eff = clamp(S.speed / (P.vStall * 1.4), 0.15, 1);              // 저속에서는 조종면 효율 저하
 
     // 1) 조종 입력 → 기체 축 회전
     rotateBody(S.r, pitchIn * P.maxPitch * eff * dt);
@@ -401,8 +501,9 @@
     const cam = viewer.camera;
     const up = norm(V3.clone(C.Ellipsoid.WGS84.geodeticSurfaceNormal(S.pos)));
     if (S.view === 'cockpit') {
+      const eye = AC.kind === 'light' ? [1.4, 0.75] : [AC.L * 0.38, AC.D * 0.3 * (AC.hz || 1)];
       cam.setView({
-        destination: add(S.pos, add(mul(S.f, 2.2), mul(S.u, 1.15))),
+        destination: add(S.pos, add(mul(S.f, eye[0]), mul(S.u, eye[1]))),
         orientation: { direction: S.f, up: S.u },
       });
       return;
@@ -412,8 +513,8 @@
     if (k.ArrowRight) S.camAz += 1.5 * dt;
     if (k.ArrowUp) S.camEl = clamp(S.camEl + 1.0 * dt, -1.2, 1.4);
     if (k.ArrowDown) S.camEl = clamp(S.camEl - 1.0 * dt, -1.2, 1.4);
-    if (k.KeyZ) S.camDist = clamp(S.camDist * (1 - 1.2 * dt), 12, 400);
-    if (k.KeyX) S.camDist = clamp(S.camDist * (1 + 1.2 * dt), 12, 400);
+    if (k.KeyZ) S.camDist = clamp(S.camDist * (1 - 1.2 * dt), 12, 600);
+    if (k.KeyX) S.camDist = clamp(S.camDist * (1 + 1.2 * dt), 12, 600);
 
     let fh = sub(S.f, mul(up, dot(S.f, up)));
     fh = V3.magnitude(fh) < 1e-3 ? norm(S.u) : norm(fh);
@@ -641,7 +742,7 @@
       $('btnTerrain').textContent = '지형: ' + (terrainOn ? '3D' : '평지');
       $('btnTerrain').classList.toggle('on', terrainOn);
     }
-    statusEl.textContent = '배경: ' + mode;
+    bgMode = mode;
 
     // 지도에서 고른 위치는 지형 높이 위에서 시작하도록 고도를 보정
     if (loc.custom && terrainOn && terrainProvider) {
@@ -651,12 +752,16 @@
       } catch (err) { console.error(err); }
     }
 
+    applyAircraft(AIRCRAFT[+$('startAc').value]);
+    $('selAc').value = $('startAc').value;
     buildPlane();
     resetFlight(loc);
+    updateStatus();
     scene.preUpdate.addEventListener(tick);
   }
 
   window.__flightSim = S; // 디버깅용
+  applyAircraft(AC);
   fillLocationSelects();
   resize();
   addEventListener('resize', resize);
