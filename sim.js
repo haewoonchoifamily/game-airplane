@@ -36,6 +36,12 @@
       thrustAcc: 2.6, vMax: 262, vStall: 70, v0: 150, roll: 0.42, pitch: 0.24, yaw: 0.14, tail: '#2b3f8c', stripe: '#2b3f8c' },
     { id: 'a380', name: 'Airbus A380', kind: 'jet', L: 72.7, span: 79.8, D: 7.1, hz: 1.22, sweep: 33, engines: [0.28, 0.55], winglet: true,
       thrustAcc: 2.5, vMax: 260, vStall: 68, v0: 150, roll: 0.38, pitch: 0.22, yaw: 0.13, tail: '#3a2f7a', stripe: '#b8952e' },
+    { id: 'f16', name: '전투기 (F-16 계열)', kind: 'fighter', L: 15, span: 9.8, D: 1.2, gear: 1.7, eye: [3.7, 0.95],
+      thrustAcc: 14, vMax: 420, vStall: 55, v0: 200, roll: 3.2, pitch: 1.1, yaw: 0.45, tail: '#6d7880',
+      weapons: { gun: { name: '20mm 기관포', ammo: 510, rate: 16, speed: 1050 }, msl: { name: '미사일', n: 6, speed: 750, turn: 1.6 } } },
+    { id: 'ah64', name: 'AH-64 아파치 (공격 헬기)', kind: 'heli', L: 17.7, span: 14.6, D: 1.6, gear: 1.9, eye: [3.6, 0.8],
+      thrustAcc: 0, vMax: 85, vStall: 0, v0: 25, roll: 0.9, pitch: 0.9, yaw: 1.2, tail: '#4a5a3a',
+      weapons: { gun: { name: '30mm 기관포', ammo: 1200, rate: 10, speed: 800 }, msl: { name: '헬파이어', n: 8, speed: 420, turn: 1.3 } } },
   ];
   let AC = AIRCRAFT[1];
   let P = {};
@@ -46,7 +52,7 @@
       dragK: ac.thrustAcc / (ac.vMax * ac.vMax),
       vStall: ac.vStall,
       maxRoll: ac.roll, maxPitch: ac.pitch, maxYaw: ac.yaw,
-      gearHeight: ac.kind === 'light' ? 1.6 : ac.D * (ac.hz || 1) / 2 + ac.D * 0.45,
+      gearHeight: ac.gear ?? (ac.kind === 'light' ? 1.6 : ac.D * (ac.hz || 1) / 2 + ac.D * 0.45),
     };
   }
 
@@ -222,11 +228,50 @@
     p.push({ t: 'box', c: [tx - finH * 0.35, 0, R * hz * 0.6 + finH / 2], d: [chord * 0.7, D * 0.06, finH], col: ac.tail, pitch: -(ac.sweep + 8) });
     return p;
   }
-  function buildPlane() {
-    if (planePrim) viewer.scene.primitives.remove(planePrim);
+  function partsFighter(ac) {
+    const CAM = '#8a959e', p = [];
+    p.push({ t: 'cyl', c: [0, 0, 0], len: 10, rf: 0.62, rb: 0.6, col: CAM });
+    p.push({ t: 'cyl', c: [6.2, 0, -0.05], len: 2.4, rf: 0.06, rb: 0.6, col: CAM });               // 기수
+    p.push({ t: 'cyl', c: [-5.6, 0, 0], len: 1.2, rf: 0.6, rb: 0.45, col: '#3b3f44' });            // 배기구
+    p.push({ t: 'box', c: [3.3, 0, 0.6], d: [2.6, 0.62, 0.5], col: '#5d8fb5', pitch: -4 });        // 캐노피
+    p.push({ t: 'box', c: [1.3, 0, -0.62], d: [3.2, 1.0, 0.55], col: '#5f676e' });                // 흡입구
+    for (const side of [1, -1]) {
+      p.push({ t: 'box', c: [-1.2, side * 2.7, -0.05], d: [2.6, 4.4, 0.12], col: CAM, yaw: side * 35 });   // 주익
+      p.push({ t: 'box', c: [0.9, side * 0.85, -0.02], d: [5.4, 1.2, 0.1], col: CAM });                  // 스트레이크
+      p.push({ t: 'box', c: [-5.0, side * 1.75, -0.05], d: [1.5, 2.4, 0.08], col: CAM, yaw: side * 35 });  // 수평 꼬리날개
+      p.push({ t: 'cyl', c: [-1.0, side * 4.9, -0.05], len: 3, rf: 0.1, rb: 0.1, col: WHITE });          // 날개 끝 미사일
+      p.push({ t: 'cyl', c: [0.2, side * 2.6, -0.45], len: 3, rf: 0.11, rb: 0.11, col: WHITE });         // 날개 아래 미사일
+    }
+    p.push({ t: 'box', c: [-4.3, 0, 1.55], d: [2.4, 0.1, 2.6], col: ac.tail, pitch: -35 });           // 수직 꼬리날개
+    return p;
+  }
+  function partsHeli(ac) {
+    const OL = ac.tail, DK = '#2f3a28', p = [];
+    p.push({ t: 'box', c: [0.5, 0, 0], d: [6.8, 1.3, 1.8], col: OL });                          // 동체
+    p.push({ t: 'box', c: [4.3, 0, -0.25], d: [1.8, 1.0, 1.2], col: OL, pitch: 12 });           // 기수
+    p.push({ t: 'cyl', c: [5.3, 0, -0.55], len: 0.6, rf: 0.35, rb: 0.4, col: DK });              // 센서 터릿
+    p.push({ t: 'box', c: [2.6, 0, 1.05], d: [3.4, 0.95, 0.75], col: '#3d5868', pitch: -6 });   // 탠덤 조종석
+    p.push({ t: 'cyl', c: [-5.4, 0, 0.45], len: 7.4, rf: 0.55, rb: 0.25, col: OL });            // 꼬리 붐
+    p.push({ t: 'box', c: [-9.1, 0, 1.3], d: [1.2, 0.14, 2.3], col: OL, pitch: -20 });          // 수직 꼬리날개
+    p.push({ t: 'box', c: [-8.6, 0, 0.35], d: [0.9, 3.4, 0.08], col: OL });                     // 수평 안정판
+    p.push({ t: 'box', c: [-9.3, 0.3, 1.7], d: [2.6, 0.05, 0.25], col: DK });                   // 꼬리 로터
+    p.push({ t: 'box', c: [-9.3, 0.3, 1.7], d: [0.25, 0.05, 2.6], col: DK });
+    p.push({ t: 'box', c: [0.5, 0, 1.4], d: [0.5, 0.5, 1.0], col: DK });                        // 로터 마스트
+    p.push({ t: 'cyl', c: [3.4, 0, -1.15], len: 1.9, rf: 0.07, rb: 0.07, col: DK });            // 30mm 기관포
+    p.push({ t: 'box', c: [-2.8, 0, -0.9], d: [0.2, 0.2, 0.8], col: DK });                      // 꼬리 바퀴
+    for (const side of [1, -1]) {
+      p.push({ t: 'cyl', c: [0.0, side * 0.95, 0.95], len: 2.8, rf: 0.38, rb: 0.42, col: OL }); // 엔진
+      p.push({ t: 'box', c: [0.4, side * 1.7, 0.1], d: [1.3, 2.4, 0.12], col: OL });            // 날개
+      p.push({ t: 'cyl', c: [0.5, side * 2.5, -0.35], len: 1.7, rf: 0.3, rb: 0.3, col: DK });   // 로켓 포드
+      p.push({ t: 'cyl', c: [0.3, side * 1.4, -0.35], len: 1.5, rf: 0.1, rb: 0.1, col: '#c9c9b0' }); // 헬파이어
+      p.push({ t: 'box', c: [2.3, side * 1.15, -1.35], d: [0.35, 0.2, 1.0], col: DK });         // 주 바퀴
+    }
+    return p;
+  }
+  const ROTOR_HUB = [0.5, 0, 1.95];
+  function makePrim(parts, translucent) {
     const VF = C.PerInstanceColorAppearance.VERTEX_FORMAT;
     const qAxis = (axis, deg) => C.Quaternion.fromAxisAngle(axis, deg * DEG);
-    const parts = AC.kind === 'light' ? partsLight(AC) : partsJet(AC);
     const instances = parts.map((pt) => {
       let q = C.Quaternion.IDENTITY.clone();
       if (pt.yaw) q = C.Quaternion.multiply(q, qAxis(V3.UNIT_Z, pt.yaw), new C.Quaternion());
@@ -246,11 +291,26 @@
         attributes: { color: C.ColorGeometryInstanceAttribute.fromColor(C.Color.fromCssColorString(pt.col)) },
       });
     });
-    planePrim = viewer.scene.primitives.add(new C.Primitive({
+    return viewer.scene.primitives.add(new C.Primitive({
       geometryInstances: instances,
-      appearance: new C.PerInstanceColorAppearance({ translucent: false }),
+      appearance: new C.PerInstanceColorAppearance({ translucent: !!translucent }),
       asynchronous: false,
     }));
+  }
+  let rotorPrim = null;
+  function buildPlane() {
+    if (planePrim) viewer.scene.primitives.remove(planePrim);
+    if (rotorPrim) { viewer.scene.primitives.remove(rotorPrim); rotorPrim = null; }
+    const parts = { light: partsLight, jet: partsJet, fighter: partsFighter, heli: partsHeli }[AC.kind](AC);
+    planePrim = makePrim(parts);
+    if (AC.kind === 'heli') { // 주 로터는 따로 만들어 매 프레임 회전 (반투명으로 회전감 표현)
+      const R = AC.span;
+      rotorPrim = makePrim([
+        { t: 'box', c: [0, 0, 0], d: [R, 0.55, 0.06], col: 'rgba(30,34,30,0.6)' },
+        { t: 'box', c: [0, 0, 0], d: [0.55, R, 0.06], col: 'rgba(30,34,30,0.6)' },
+        { t: 'box', c: [0, 0, 0], d: [0.9, 0.9, 0.4], col: '#2f3a28' },
+      ], true);
+    }
   }
   function updatePlaneMatrix() {
     const { f, r, u, pos: p } = S, l = mul(r, -1);
@@ -260,6 +320,12 @@
       f.z, l.z, u.z, p.z,
       0, 0, 0, 1);
     planePrim.show = S.view === 'external';
+    if (rotorPrim) {
+      const local = C.Matrix4.fromTranslationQuaternionRotationScale(new V3(...ROTOR_HUB),
+        C.Quaternion.fromAxisAngle(V3.UNIT_Z, S.rotorAng || 0), new V3(1, 1, 1));
+      rotorPrim.modelMatrix = C.Matrix4.multiply(planePrim.modelMatrix, local, new C.Matrix4());
+      rotorPrim.show = S.view === 'external';
+    }
   }
 
   // ---------- 초기화 / 재시작 ----------
@@ -270,7 +336,9 @@
     S.f = add(mul(n, Math.cos(h)), mul(e, Math.sin(h)));
     S.r = sub(mul(e, Math.cos(h)), mul(n, Math.sin(h)));
     S.u = up;
-    S.speed = AC.v0; S.sink = 0; S.throttle = AC.kind === 'light' ? 0.75 : 0.6;
+    S.speed = AC.v0; S.sink = 0; S.throttle = { light: 0.75, fighter: 0.55, heli: 0.5 }[AC.kind] ?? 0.6;
+    S.vel = mul(S.f, AC.v0); S.hHdg = h; S.hPitch = 0; S.hRoll = 0;
+    resetWeapons();
     S.camDist = AC.kind === 'light' ? 22 : AC.span * 1.3 + 15;
     S.crashed = false; S.onGround = false; S.groundH = undefined; S.camPos = undefined; S.pullUp = false;
     NAV.track = [];
@@ -295,13 +363,13 @@
     const a = (Math.abs(v) - PAD_DZ) / (1 - PAD_DZ), s = Math.sign(v);
     return s * (0.45 * a + 0.55 * a * a);
   };
-  const pad = { x: 0, y: 0, yaw: 0, thr: 0, on: false, prev: [] };
+  const pad = { x: 0, y: 0, yaw: 0, thr: 0, fire: false, on: false, prev: [] };
   function readPad() {
     const list = navigator.getGamepads ? navigator.getGamepads() : [];
     let gp = null;
     for (const g of list) if (g && g.connected) { gp = g; break; }
     pad.on = !!gp;
-    if (!gp) { pad.x = pad.y = pad.yaw = pad.thr = 0; return; }
+    if (!gp) { pad.x = pad.y = pad.yaw = pad.thr = 0; pad.fire = false; return; }
     const a = gp.axes;
     pad.x = padShape(a[0] || 0);
     pad.y = padShape(a[1] || 0);
@@ -313,6 +381,8 @@
       pad.prev[i] = p;
       return p && !was;
     };
+    pad.fire = !!(gp.buttons[0] && gp.buttons[0].pressed);
+    if (edge(1)) fireMissile();
     if (edge(9)) togglePause();
     if (edge(3)) toggleView();
   }
@@ -350,7 +420,9 @@
       S.keys[e.code] = true;
       switch (e.code) {
         case 'KeyC': toggleView(); break;
-        case 'KeyP': case 'Space': togglePause(); e.preventDefault(); break;
+        case 'KeyP': togglePause(); break;
+        case 'Space': e.preventDefault(); if (!AC.weapons && !e.repeat) showTip('이 기종은 무장이 없습니다 (전투기·아파치 선택)'); break;
+        case 'KeyV': fireMissile(); break;
         case 'KeyR': resetFlight(); break;
         case 'KeyI': toggleInvert(); break;
         case 'KeyT': toggleTerrain(); break;
@@ -360,7 +432,7 @@
         case 'Escape': S.stickActive = false; break;
       }
     });
-    addEventListener('keyup', (e) => { S.keys[e.code] = false; });
+    addEventListener('keyup', (e) => { S.keys[e.code] = false; if (e.code === 'Space') e.preventDefault(); });
 
     // 스로틀 막대 드래그
     const thr = $('throttle');
@@ -411,7 +483,7 @@
     const carto = C.Cartographic.fromCartesian(S.pos, undefined, scratchCarto);
     if (tileset) {
       if (viewer.scene.sampleHeightSupported) {
-        const h = viewer.scene.sampleHeight(carto, [planePrim]);
+        const h = viewer.scene.sampleHeight(carto, [planePrim, rotorPrim, fx && fx.pts].filter(Boolean));
         if (h !== undefined) S.groundH = h;
       }
     } else {
@@ -435,6 +507,7 @@
     yawIn = clamp(yawIn, -1, 1);
 
     const up = norm(V3.clone(C.Ellipsoid.WGS84.geodeticSurfaceNormal(S.pos)));
+    if (AC.kind === 'heli') { physicsHeli(dt, pitchIn, rollIn, yawIn, up); return; }
     const eff = clamp(S.speed / (P.vStall * 1.4), 0.15, 1);              // 저속에서는 조종면 효율 저하
 
     // 1) 조종 입력 → 기체 축 회전
@@ -467,6 +540,7 @@
     S.sink += (G * (1 - lift) - S.sink * 0.8) * dt;
     if (S.onGround) S.sink = 0;
     const vel = sub(mul(S.f, S.speed), mul(up, S.sink));
+    S.vel = vel;
     S.pos = add(S.pos, mul(vel, dt));
     S.vs = dot(vel, up);
 
@@ -496,6 +570,58 @@
       }
     } else S.agl = undefined;
   }
+  // ---------- 헬리콥터 물리 ----------
+  // 스로틀 = 콜렉티브(로터 추력, 50% 근처에서 정지 비행). 조종간 = 기체 자세(앞으로 밀면 기수가 숙어 전진),
+  // 요 = 꼬리 로터. 추력은 기체 위 방향(u)으로 작용하므로 기울인 만큼 수평으로 가속한다.
+  function physicsHeli(dt, pitchIn, rollIn, yawIn, up) {
+    const { e, n } = enu(S.pos);
+    const tP = pitchIn * 28 * DEG, tR = rollIn * 32 * DEG;
+    const k = Math.min(1, 2.5 * dt);
+    S.hPitch += ((S.onGround ? Math.max(0, Math.min(tP, 5 * DEG)) : tP) - S.hPitch) * k;
+    S.hRoll += ((S.onGround ? 0 : tR) - S.hRoll) * k;
+    const vUp = dot(S.vel, up), vH = sub(S.vel, mul(up, vUp)), hs = V3.magnitude(vH);
+    // 전진 중 뱅크 → 선회, 요 입력 → 제자리 회전
+    S.hHdg += yawIn * AC.yaw * dt + (S.onGround ? 0 : clamp(G * Math.tan(S.hRoll) / Math.max(hs, 12), -0.8, 0.8) * clamp(hs / 20, 0, 1) * dt);
+    const f0 = add(mul(n, Math.cos(S.hHdg)), mul(e, Math.sin(S.hHdg)));
+    const r0 = sub(mul(e, Math.cos(S.hHdg)), mul(n, Math.sin(S.hHdg)));
+    const cp = Math.cos(S.hPitch), sp = Math.sin(S.hPitch), cr = Math.cos(S.hRoll), sr = Math.sin(S.hRoll);
+    const f1 = add(mul(f0, cp), mul(up, sp)), u1 = sub(mul(up, cp), mul(f0, sp));
+    S.f = f1; S.r = sub(mul(r0, cr), mul(u1, sr)); S.u = add(mul(u1, cr), mul(r0, sr));
+    orthonormalize();
+
+    const rho = Math.exp(-Math.max(0, C.Cartographic.fromCartesian(S.pos).height) / 8500);
+    const lift = S.throttle * 2 * G * (0.4 + 0.6 * rho) * (1 + 0.15 * clamp(hs / 30, 0, 1)); // 전진 양력 약간 증가
+    let acc = sub(mul(S.u, lift), mul(up, G));
+    acc = sub(acc, add(mul(vH, 0.055), mul(up, vUp * 0.8)));
+    S.vel = add(S.vel, mul(acc, dt));
+    if (S.onGround) { // 지상: 마찰, 아래로는 못 내려감
+      const vu = dot(S.vel, up);
+      S.vel = sub(S.vel, mul(up, Math.min(0, vu)));
+      const h2 = sub(S.vel, mul(up, dot(S.vel, up)));
+      S.vel = sub(S.vel, mul(h2, Math.min(1, 3 * dt)));
+    }
+    S.pos = add(S.pos, mul(S.vel, dt));
+    S.vs = dot(S.vel, up);
+    S.speed = V3.magnitude(sub(S.vel, mul(up, S.vs)));
+    S.stall = false;
+
+    if (S.frame % 3 === 0) sampleGround();
+    if (S.groundH === undefined) { S.agl = undefined; return; }
+    const carto = C.Cartographic.fromCartesian(S.pos);
+    const agl = carto.height - S.groundH;
+    S.agl = agl;
+    S.pullUp = agl < 60 && S.vs < -8;
+    if (agl < P.gearHeight) {
+      const gentle = S.vs > -5 && Math.abs(S.hRoll) < 20 * DEG && Math.abs(S.hPitch) < 20 * DEG && S.speed < 25;
+      if (gentle || S.onGround) {
+        if (!S.onGround) playTouchdown();
+        S.onGround = true;
+        carto.height = S.groundH + P.gearHeight;
+        S.pos = C.Cartographic.toCartesian(carto);
+      } else crash();
+    } else if (agl > P.gearHeight + 0.3) S.onGround = false;
+  }
+
   function crash() {
     if (!S.crashed) playCrash();
     S.crashed = true;
@@ -508,7 +634,7 @@
     const cam = viewer.camera;
     const up = norm(V3.clone(C.Ellipsoid.WGS84.geodeticSurfaceNormal(S.pos)));
     if (S.view === 'cockpit') {
-      const eye = AC.kind === 'light' ? [1.4, 0.75] : [AC.L * 0.38, AC.D * 0.3 * (AC.hz || 1)];
+      const eye = AC.eye || (AC.kind === 'light' ? [1.4, 0.75] : [AC.L * 0.38, AC.D * 0.3 * (AC.hz || 1)]);
       cam.setView({
         destination: add(S.pos, add(mul(S.f, eye[0]), mul(S.u, eye[1]))),
         orientation: { direction: S.f, up: S.u },
@@ -673,6 +799,12 @@
     ctx.fillText('스로틀 ' + Math.round(S.throttle * 100) + '%', sx + sz / 2, sy + sz + 30);
     if (pad.on) ctx.fillText('🎮 조이스틱 사용 중', sx + sz / 2, sy + sz + 46);
 
+    drawWeaponsHUD(ctx, W, H, green);
+    if (S.tip && performance.now() < S.tipUntil) {
+      ctx.fillStyle = '#ffd34d'; ctx.font = '600 15px "Malgun Gothic", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(S.tip, cx, cy + H * 0.27);
+    }
+    ctx.fillStyle = green;
     // 마우스 조준점
     if (S.stickActive) {
       ctx.strokeStyle = 'rgba(255,255,255,.7)';
@@ -680,6 +812,237 @@
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(S.mouseX, S.mouseY); ctx.setLineDash([3, 5]); ctx.stroke(); ctx.setLineDash([]);
     }
     $('throttle').querySelector('.fill').style.height = `calc(${S.throttle * 100}% - 6px)`;
+  }
+
+  // ---------- 무장: 기관포·유도 미사일, 표적 풍선 ----------
+  // Space(누르고 있기) = 기관포, V = 미사일(전방 25° 안의 가장 가까운 표적을 자동 조준·추적)
+  const W = { gunAmmo: 0, msl: 0, cool: 0, bullets: [], missiles: [], smoke: [], booms: [], targets: [], kills: 0, lock: null, respawnAt: 0 };
+  let fx = null; // { pts: PointPrimitiveCollection }
+  const WPN = W; // W라는 이름을 지역 변수(화면 폭)로 가리는 함수에서 쓰는 별칭
+  function resetWeapons() {
+    const wp = AC.weapons;
+    W.gunAmmo = wp ? wp.gun.ammo : 0;
+    W.msl = wp ? wp.msl.n : 0;
+    W.cool = 0; W.lock = null;
+    if (!fx) return;
+    for (const b of W.bullets) fx.pts.remove(b.p);
+    for (const m of W.missiles) fx.pts.remove(m.p);
+    for (const s of W.smoke) fx.pts.remove(s.p);
+    for (const x of W.booms) fx.pts.remove(x.p);
+    W.bullets = []; W.missiles = []; W.smoke = []; W.booms = [];
+    spawnTargets();
+  }
+  function spawnTargets() {
+    for (const t of W.targets) viewer.entities.remove(t.ent);
+    W.targets = [];
+    W.kills = 0;
+    if (!AC.weapons) return;
+    const { e, n, up } = enu(S.pos);
+    const base = C.Cartographic.fromCartesian(S.pos).height;
+    const hdg = Math.atan2(dot(S.f, e), dot(S.f, n));
+    const heli = AC.kind === 'heli';
+    for (let i = 0; i < 10; i++) {
+      const a = hdg + (Math.random() - 0.5) * 140 * DEG;
+      const d = heli ? 600 + Math.random() * 2400 : 1500 + Math.random() * 5000;
+      const dz = heli ? -20 + Math.random() * 80 : -80 + Math.random() * 300;
+      const pos = add(S.pos, add(mul(add(mul(n, Math.cos(a)), mul(e, Math.sin(a))), d), mul(up, Math.max(dz, 120 - base + 30))));
+      const ent = viewer.entities.add({
+        position: pos,
+        ellipsoid: { radii: new V3(7, 7, 8.5), material: C.Color.fromCssColorString('#e8312f') },
+        point: { pixelSize: 7, color: C.Color.fromCssColorString('#ff4040'), outlineColor: C.Color.WHITE, outlineWidth: 1.5,
+          distanceDisplayCondition: new C.DistanceDisplayCondition(800, 1e7) },
+      });
+      W.targets.push({ pos, ent, alive: true });
+    }
+  }
+  const pointOpts = (pos, size, css) => ({ position: pos, pixelSize: size, color: C.Color.fromCssColorString(css),
+    scaleByDistance: new C.NearFarScalar(200, 1.6, 8000, 0.35) });
+  function fireGun() {
+    const wp = AC.weapons;
+    if (!wp || W.gunAmmo <= 0 || W.cool > 0) return;
+    W.cool = 1 / wp.gun.rate; W.gunAmmo--;
+    const spread = () => (Math.random() - 0.5) * 0.004;
+    const dir = norm(add(S.f, add(mul(S.r, spread()), mul(S.u, spread()))));
+    const muzzle = add(S.pos, add(mul(S.f, AC.L * 0.45), mul(S.u, AC.kind === 'heli' ? -1.1 : 0)));
+    const vel = add(S.vel || mul(S.f, S.speed), mul(dir, wp.gun.speed));
+    const b = { pos: muzzle, vel, life: 3.5 };
+    b.p = fx.pts.add(pointOpts(muzzle, 5, '#ffe066'));
+    W.bullets.push(b);
+    sndGun();
+  }
+  function findLock() {
+    let best = null, bestD = AC.kind === 'heli' ? 6000 : 9000;
+    for (const t of W.targets) {
+      if (!t.alive) continue;
+      const v = sub(t.pos, S.pos), d = V3.magnitude(v);
+      if (d < bestD && dot(norm(v), S.f) > Math.cos(25 * DEG)) { best = t; bestD = d; }
+    }
+    return best;
+  }
+  function fireMissile() {
+    const wp = AC.weapons;
+    if (!wp || W.msl <= 0 || S.paused || S.crashed) return;
+    W.msl--;
+    const side = (W.msl % 2 ? 1 : -1) * (AC.kind === 'heli' ? 1.4 : 2.6);
+    const pos = add(S.pos, add(mul(S.r, side), mul(S.u, -0.6)));
+    const m = { pos, vel: add(S.vel || mul(S.f, S.speed), mul(S.f, 15)), dir: V3.clone(S.f), spd: S.speed + 15,
+      life: 14, target: W.lock, puff: 0 };
+    m.p = fx.pts.add(pointOpts(pos, 7, '#ffffff'));
+    W.missiles.push(m);
+    sndMissile();
+  }
+  function boom(pos, big) {
+    const x = { pos, t: 0, dur: big ? 1.6 : 0.5, size: big ? 60 : 14 };
+    x.p = fx.pts.add(pointOpts(pos, 4, '#ffb030'));
+    W.booms.push(x);
+    if (big) sndBoom();
+  }
+  function groundAt(pos) {
+    const carto = C.Cartographic.fromCartesian(pos);
+    let h;
+    if (tileset) h = viewer.scene.sampleHeightSupported ? viewer.scene.sampleHeight(carto, [planePrim, rotorPrim, fx.pts].filter(Boolean)) : undefined;
+    else h = viewer.scene.globe.getHeight(carto) ?? 0;
+    return { h, alt: carto.height };
+  }
+  function hitTarget(a, b, radius) { // 선분 a→b 와 표적 구 충돌
+    const ab = sub(b, a), L2 = dot(ab, ab) || 1;
+    for (const t of W.targets) {
+      if (!t.alive) continue;
+      const tt = clamp(dot(sub(t.pos, a), ab) / L2, 0, 1);
+      if (V3.distance(add(a, mul(ab, tt)), t.pos) < radius) return t;
+    }
+    return null;
+  }
+  function killTarget(t) {
+    t.alive = false;
+    viewer.entities.remove(t.ent);
+    W.kills++;
+    boom(t.pos, true);
+    if (W.kills === W.targets.length) {
+      showMsg('🎯 표적 ' + W.kills + '개 모두 격추!<br><span style="font-size:16px">잠시 후 새 표적이 나타납니다</span>');
+      W.respawnAt = performance.now() + 4000;
+    }
+  }
+  function showTip(t) { S.tip = t; S.tipUntil = performance.now() + 2500; }
+  function showMsg(html) { msg.innerHTML = html; msg.style.display = 'block'; }
+  function updateWeapons(dt, now) {
+    if (!fx) return;
+    if (W.respawnAt && now > W.respawnAt) { W.respawnAt = 0; msg.style.display = 'none'; spawnTargets(); }
+    const run = !S.paused && !S.crashed;
+    if (AC.weapons) W.lock = run ? findLock() : W.lock;
+    if (!run) return;
+    W.cool = Math.max(0, W.cool - dt);
+    if (S.keys.Space || pad.fire) fireGun();
+    const up = norm(V3.clone(C.Ellipsoid.WGS84.geodeticSurfaceNormal(S.pos)));
+    let checks = 0;
+    // 탄환
+    W.bullets = W.bullets.filter((b) => {
+      const a = b.pos;
+      b.vel = sub(b.vel, mul(up, G * dt));
+      b.pos = add(b.pos, mul(b.vel, dt));
+      b.life -= dt;
+      const t = hitTarget(a, b.pos, 9);
+      let dead = b.life <= 0;
+      if (t) { killTarget(t); dead = true; }
+      else if (!dead && checks < 6 && (S.frame + W.bullets.indexOf(b)) % 3 === 0) {
+        checks++;
+        const g = groundAt(b.pos);
+        if (g.h !== undefined && g.alt < g.h) { boom(b.pos, false); dead = true; }
+      }
+      if (dead) fx.pts.remove(b.p); else b.p.position = b.pos;
+      return !dead;
+    });
+    // 미사일: 목표 방향으로 제한된 회전율로 선회, 최고 속도까지 가속, 연기 꼬리
+    const wp = AC.weapons;
+    W.missiles = W.missiles.filter((m) => {
+      const a = m.pos;
+      if (m.target && m.target.alive) {
+        const want = norm(sub(m.target.pos, m.pos));
+        const ang = Math.acos(clamp(dot(m.dir, want), -1, 1));
+        if (ang > 1e-4) {
+          const axis = norm(cross(m.dir, want));
+          m.dir = norm(rot(m.dir, axis, Math.min(ang, (wp ? wp.msl.turn : 1.5) * dt)));
+        }
+      }
+      m.spd = Math.min(wp ? wp.msl.speed : 600, m.spd + 260 * dt);
+      m.pos = add(m.pos, mul(m.dir, m.spd * dt));
+      m.life -= dt;
+      m.puff -= dt;
+      if (m.puff <= 0) {
+        m.puff = 0.04;
+        const s = { pos: m.pos, t: 0 };
+        s.p = fx.pts.add(pointOpts(m.pos, 6, 'rgba(230,230,230,0.7)'));
+        W.smoke.push(s);
+      }
+      const t = hitTarget(a, m.pos, 16);
+      let dead = m.life <= 0;
+      if (t) { killTarget(t); dead = true; }
+      else if (!dead && S.frame % 2 === 0) {
+        const g = groundAt(m.pos);
+        if (g.h !== undefined && g.alt < g.h) { boom(m.pos, true); dead = true; }
+      }
+      if (dead) fx.pts.remove(m.p); else m.p.position = m.pos;
+      return !dead;
+    });
+    W.smoke = W.smoke.filter((s) => {
+      s.t += dt;
+      const k = s.t / 2.5;
+      if (k >= 1) { fx.pts.remove(s.p); return false; }
+      s.p.pixelSize = 6 + 14 * k;
+      s.p.color = new C.Color(0.85, 0.85, 0.85, 0.6 * (1 - k));
+      return true;
+    });
+    W.booms = W.booms.filter((x) => {
+      x.t += dt;
+      const k = x.t / x.dur;
+      if (k >= 1) { fx.pts.remove(x.p); return false; }
+      x.p.pixelSize = 4 + x.size * Math.sqrt(k);
+      x.p.color = new C.Color(1, 0.55 + 0.4 * (1 - k), 0.15, 1 - k);
+      return true;
+    });
+  }
+  const toScreen = (pos) => (C.SceneTransforms.worldToWindowCoordinates || C.SceneTransforms.wgs84ToWindowCoordinates)(viewer.scene, pos);
+  function drawWeaponsHUD(ctx2, Wd, Hd, green) {
+    if (!AC.weapons) return;
+    const wp = AC.weapons;
+    // 기관포 조준점: 600 m 앞
+    const aim = toScreen(add(S.pos, mul(S.f, 600)));
+    if (aim) {
+      ctx2.strokeStyle = green; ctx2.lineWidth = 1.6;
+      ctx2.beginPath(); ctx2.arc(aim.x, aim.y, 14, 0, 7); ctx2.stroke();
+      ctx2.beginPath(); ctx2.arc(aim.x, aim.y, 1.8, 0, 7); ctx2.fill();
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        ctx2.beginPath(); ctx2.moveTo(aim.x + dx * 18, aim.y + dy * 18); ctx2.lineTo(aim.x + dx * 26, aim.y + dy * 26); ctx2.stroke();
+      }
+    }
+    // 표적 표시
+    ctx2.font = '11px Consolas, monospace'; ctx2.textAlign = 'center';
+    for (const t of W.targets) {
+      if (!t.alive) continue;
+      const camDir = viewer.camera.directionWC;
+      if (dot(sub(t.pos, viewer.camera.positionWC), camDir) <= 0) continue;
+      const sp = toScreen(t.pos);
+      if (!sp) continue;
+      const locked = t === W.lock;
+      ctx2.strokeStyle = locked ? '#ff3b3b' : 'rgba(255,120,120,.85)';
+      ctx2.lineWidth = locked ? 2.4 : 1.2;
+      const r = locked ? 16 : 9;
+      ctx2.save(); ctx2.translate(sp.x, sp.y);
+      if (locked) ctx2.strokeRect(-r, -r, 2 * r, 2 * r);
+      else { ctx2.rotate(Math.PI / 4); ctx2.strokeRect(-r / 1.4, -r / 1.4, r * 1.4, r * 1.4); }
+      ctx2.restore();
+      ctx2.fillStyle = locked ? '#ff3b3b' : 'rgba(255,160,160,.9)';
+      ctx2.fillText((V3.distance(t.pos, S.pos) / 1000).toFixed(1) + 'km' + (locked ? ' LOCK' : ''), sp.x, sp.y + r + 10);
+    }
+    ctx2.fillStyle = green; ctx2.font = '600 13px "Malgun Gothic", sans-serif'; ctx2.textAlign = 'left';
+    const alive = W.targets.filter((t) => t.alive).length;
+    const lines = [
+      `${wp.gun.name} ${W.gunAmmo}  [Space]`,
+      `${wp.msl.name} ${W.msl}  [V]${W.lock ? '  ◆ 조준됨' : ''}`,
+      `격추 ${W.kills} / ${W.targets.length}  (남은 표적 ${alive})`,
+    ];
+    ctx2.textAlign = 'center';
+    lines.forEach((l, i) => ctx2.fillText(l, Wd / 2, Hd - 74 + i * 18));
   }
 
   // ---------- 내비게이션 미니맵 (좌측 상단) ----------
@@ -800,6 +1163,14 @@
       nctx.lineTo(...px(NAV.lat, NAV.lon)); nctx.stroke();
     }
     const [ax, ay] = px(NAV.lat, NAV.lon);
+    // 표적
+    for (const t of WPN.targets) {
+      if (!t.alive) continue;
+      const c2 = C.Cartographic.fromCartesian(t.pos);
+      const [tx, ty] = px(c2.latitude / DEG, c2.longitude / DEG);
+      nctx.fillStyle = t === WPN.lock ? '#ff0000' : '#ff5050'; nctx.strokeStyle = '#fff'; nctx.lineWidth = 1;
+      nctx.beginPath(); nctx.arc(clamp(tx, 4, W - 4), clamp(ty, 4, H - 4), t === WPN.lock ? 5 : 3.5, 0, 7); nctx.fill(); nctx.stroke();
+    }
     // 목적지
     let info;
     if (NAV.dest) {
@@ -879,7 +1250,16 @@
     const thr = run ? S.throttle : 0;
     const vol = S.view === 'external' ? 1 : 0.55;        // 조종석 안에서는 엔진이 작게 들림
     const spd = clamp(S.speed / AC.vMax, 0, 1.2);
-    if (AC.kind === 'light') {
+    if (AC.kind === 'heli') { // 로터 블레이드 '두두두' + 터빈 휘슬
+      const f = 16 + 8 * thr;
+      set(SND.prop.frequency, f); set(SND.prop2.frequency, f / 2);
+      set(SND.propF.frequency, 180 + 250 * thr);
+      set(SND.propG.gain, run ? (0.25 + 0.2 * thr) * vol : 0);
+      set(SND.roarF.frequency, 500 + 600 * thr); set(SND.roarG.gain, run ? (0.05 + 0.06 * thr) * vol : 0);
+      const wf = 3200 + 900 * thr;
+      set(SND.whine.frequency, wf, 0.4); set(SND.whineF.frequency, wf, 0.4);
+      set(SND.whineG.gain, run ? 0.012 * vol : 0);
+    } else if (AC.kind === 'light') {
       const f = 40 + 65 * thr;
       set(SND.prop.frequency, f); set(SND.prop2.frequency, f / 2);
       set(SND.propF.frequency, 350 + 900 * thr);
@@ -910,6 +1290,19 @@
     const g = ac.createGain(); g.gain.setValueAtTime(1.2, t); g.gain.exponentialRampToValueAtTime(0.001, t + 2.2);
     s.connect(f); f.connect(g); g.connect(SND.master); s.start(t); s.stop(t + 2.3);
   }
+  function burst(dur, peak, ftype, f0, f1, q = 1) { // 잡음 한 번 재생 (필터 주파수 f0 → f1)
+    if (!SND.ctx) return;
+    const ac = SND.ctx, t = ac.currentTime;
+    const s = ac.createBufferSource(); s.buffer = SND.buf;
+    s.playbackRate.value = 0.8 + Math.random() * 0.4;
+    const f = ac.createBiquadFilter(); f.type = ftype; f.Q.value = q;
+    f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = ac.createGain(); g.gain.setValueAtTime(peak, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    s.connect(f); f.connect(g); g.connect(SND.master); s.start(t, Math.random()); s.stop(t + dur + 0.05);
+  }
+  const sndGun = () => burst(0.09, AC.kind === 'heli' ? 0.45 : 0.3, 'lowpass', 2200, 300);
+  const sndMissile = () => burst(1.4, 0.5, 'bandpass', 600, 3000, 0.8);
+  const sndBoom = () => burst(1.6, 0.9, 'lowpass', 1500, 60);
   function playTouchdown() {
     if (!SND.ctx) return;
     const ac = SND.ctx, t = ac.currentTime;
@@ -938,6 +1331,8 @@
     S.frame++;
     readPad();
     if (!S.paused && !S.crashed) physics(dt);
+    if (!S.paused && !S.crashed) S.rotorAng = ((S.rotorAng || 0) + dt * (8 + 22 * S.throttle)) % (2 * Math.PI);
+    updateWeapons(dt, now);
     updatePlaneMatrix();
     updateCamera(dt);
     drawHUD();
@@ -1020,6 +1415,7 @@
 
     applyAircraft(AIRCRAFT[+$('startAc').value]);
     $('selAc').value = $('startAc').value;
+    fx = { pts: scene.primitives.add(new C.PointPrimitiveCollection()) };
     buildPlane();
     resetFlight(loc);
     updateStatus();
@@ -1028,6 +1424,7 @@
   }
 
   window.__flightSim = S; window.__flightSnd = SND; // 디버깅용
+  window.__flightDbg = { W, step(n, dt = 1 / 30) { for (let i = 0; i < n; i++) { S.frame++; if (!S.paused && !S.crashed) physics(dt); updateWeapons(dt, performance.now()); } }, setAircraft, fireMissile };
   applyAircraft(AC);
   fillLocationSelects();
   resize();
