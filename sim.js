@@ -116,7 +116,47 @@
     if (viewer) { buildPlane(); resetFlight(); updateStatus(); }
   }
   let bgMode = '';
-  function updateStatus() { statusEl.textContent = AC.name + ' · 배경: ' + bgMode; }
+  function updateStatus() {
+    statusEl.textContent = AC.name + ' · 배경: ' + bgMode + (GPU.name ? ` · GPU: ${GPU.name}${GPU.tier === 'high' ? ' (고화질)' : ''}` : '') +
+      (GPU.fps ? ` · ${GPU.fps} FPS` : '');
+    statusEl.style.color = GPU.tier === 'soft' ? '#ffb02e' : '';
+  }
+
+  // ---------- GPU 감지 ----------
+  // 실제로 쓰이는 GPU 이름을 읽어 외장 GPU면 해상도·안티앨리어싱·지도 디테일을 높인다.
+  // 소프트웨어 렌더링(하드웨어 가속 꺼짐)이면 경고한다.
+  const GPU = { name: '', tier: 'normal', fps: 0, frames: 0, t0: 0 };
+  function detectGpu(scene) {
+    let raw = '';
+    try {
+      const gl = scene.context._gl;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      raw = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    } catch (err) { console.warn(err); }
+    // "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti (0x00002C05) Direct3D11 vs_5_0 ps_5_0, D3D11)" → "NVIDIA GeForce RTX 5070 Ti"
+    const m = /ANGLE \([^,]*,\s*(.+?)(?:\s*\(0x[0-9a-f]+\))?\s*(?:Direct3D|OpenGL|Vulkan|Metal|,)/i.exec(raw);
+    GPU.name = (m ? m[1] : raw).trim() || '알 수 없음';
+    if (/SwiftShader|llvmpipe|Basic Render|Software/i.test(raw)) GPU.tier = 'soft';
+    else if (/NVIDIA|GeForce|Quadro|RTX|Radeon RX|Radeon Pro|Arc\(TM\) A|Arc A\d/i.test(raw)) GPU.tier = 'high';
+    console.info('WebGL GPU:', raw, '→', GPU.tier);
+    if (GPU.tier === 'high') {
+      viewer.useBrowserRecommendedResolution = false; // 고해상도 화면에서 실제 픽셀 수로 렌더링
+      scene.msaaSamples = 4;
+      scene.globe.maximumScreenSpaceError = 1.5;      // 지형·위성사진 디테일 상향 (기본 2)
+    } else if (GPU.tier === 'soft') {
+      alert('브라우저가 GPU를 쓰지 않고 있습니다 (소프트웨어 렌더링: ' + GPU.name + ').\n' +
+        '브라우저 설정 → 시스템 → "가능한 경우 그래픽 가속 사용"을 켜고 브라우저를 다시 시작하세요.');
+    }
+  }
+  function countFps(now) {
+    GPU.frames++;
+    if (!GPU.t0) GPU.t0 = now;
+    if (now - GPU.t0 >= 1000) {
+      GPU.fps = Math.round(GPU.frames * 1000 / (now - GPU.t0));
+      GPU.frames = 0; GPU.t0 = now;
+      updateStatus();
+    }
+  }
 
   // ---------- 구글 지도에서 출발 위치 선택 (Maps JavaScript API, 입력한 API 키 사용) ----------
   let pickMap = null, pickMarker = null, mapsLoading = null, customIdx = -1;
@@ -1333,6 +1373,7 @@
     if (!S.paused && !S.crashed) physics(dt);
     if (!S.paused && !S.crashed) S.rotorAng = ((S.rotorAng || 0) + dt * (8 + 22 * S.throttle)) % (2 * Math.PI);
     updateWeapons(dt, now);
+    countFps(now);
     updatePlaneMatrix();
     updateCamera(dt);
     drawHUD();
@@ -1354,8 +1395,11 @@
       baseLayer: false, animation: false, timeline: false, geocoder: false, homeButton: false,
       sceneModePicker: false, baseLayerPicker: false, navigationHelpButton: false, fullscreenButton: false,
       infoBox: false, selectionIndicator: false, requestRenderMode: false,
+      // 노트북처럼 내장/외장 GPU가 둘 다 있으면 외장(고성능) GPU를 요청
+      contextOptions: { webgl: { powerPreference: 'high-performance', antialias: true, failIfMajorPerformanceCaveat: false } },
     });
     const scene = viewer.scene;
+    detectGpu(scene);
     scene.screenSpaceCameraController.enableInputs = false;
     scene.camera.frustum.near = 0.5;
     viewer.cesiumWidget.creditContainer.style.cssText += ';left:auto;right:10px;bottom:4px';
@@ -1367,7 +1411,7 @@
         statusEl.textContent = '구글 3D 타일 불러오는 중…';
         tileset = await C.Cesium3DTileset.fromUrl(
           `https://tile.googleapis.com/v1/3dtiles/root.json?key=${encodeURIComponent(key)}`,
-          { showCreditsOnScreen: true, maximumScreenSpaceError: 12 });
+          { showCreditsOnScreen: true, maximumScreenSpaceError: GPU.tier === 'high' ? 6 : 12 });
         scene.primitives.add(tileset);
         scene.globe.show = false;
         mode = 'Google 포토리얼리스틱 3D 타일';
