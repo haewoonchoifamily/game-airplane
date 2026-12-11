@@ -64,7 +64,7 @@
     view: 'external', invert: false,
     stickActive: false, rudderHeld: false, mouseX: 0, mouseY: 0,
     keys: {}, camAz: 0, camEl: 12 * DEG, camDist: 38, camPos: undefined,
-    stall: false, loc: LOCATIONS[0], frame: 0,
+    stall: false, loc: LOCATIONS[0], frame: 0, timeScale: 1, route: null,
   };
 
   // ---------- 벡터 유틸 ----------
@@ -113,7 +113,12 @@
   function setAircraft(i) {
     applyAircraft(AIRCRAFT[i]);
     $('selAc').value = String(i);
-    if (viewer) { buildPlane(); resetFlight(); updateStatus(); }
+    if (viewer) {
+      buildPlane();
+      if (S.route) { const R = S.route; setRoute(planRoute(R.dep.icao, R.D0.code, R.arr.icao, R.A0.code, AC), true); }
+      else resetFlight();
+      updateStatus();
+    }
   }
   let bgMode = '';
   function updateStatus() {
@@ -371,7 +376,8 @@
   // ---------- 초기화 / 재시작 ----------
   function resetFlight(loc = S.loc) {
     S.loc = loc;
-    S.pos = V3.fromDegrees(loc.lon, loc.lat, loc.alt);
+    const onRwy = !!loc.airport;
+    S.pos = V3.fromDegrees(loc.lon, loc.lat, onRwy ? loc.groundH + P.gearHeight : loc.alt);
     const { e, n, up } = enu(S.pos), h = loc.hdg * DEG;
     S.f = add(mul(n, Math.cos(h)), mul(e, Math.sin(h)));
     S.r = sub(mul(e, Math.cos(h)), mul(n, Math.sin(h)));
@@ -381,6 +387,11 @@
     resetWeapons();
     S.camDist = AC.kind === 'light' ? 22 : AC.span * 1.3 + 15;
     S.crashed = false; S.onGround = false; S.groundH = undefined; S.camPos = undefined; S.pullUp = false;
+    S.arrived = false; S.landCfg = false;
+    if (onRwy) { // 활주로 위 정지 상태에서 출발
+      S.speed = 0; S.vel = new V3(); S.throttle = 0; S.onGround = true; S.groundH = loc.groundH;
+    }
+    if (AP.on) apSet(true); // 단계·목표 다시 잡기
     NAV.track = [];
     msg.style.display = 'none';
     setDaylight(loc.lon);
@@ -445,7 +456,10 @@
     addEventListener('pointermove', (e) => { S.mouseX = e.clientX; S.mouseY = e.clientY; S.rudderHeld = (e.buttons & 2) !== 0; });
     addEventListener('pointerdown', (e) => {
       if (isUI(e)) return;
-      if (e.button === 0) S.stickActive = !S.stickActive;
+      if (e.button === 0) {
+        S.stickActive = !S.stickActive;
+        if (S.stickActive && AP.on) { apSet(false); showTip('자동조종 해제 — 수동 조종'); }
+      }
       if (e.button === 2) { S.rudderHeld = true; if (!S.stickActive) S.stickActive = true; }
     });
     addEventListener('pointerup', (e) => { if (e.button === 2) S.rudderHeld = false; });
@@ -463,6 +477,11 @@
         case 'KeyP': togglePause(); break;
         case 'Space': e.preventDefault(); if (!AC.weapons && !e.repeat) showTip('이 기종은 무장이 없습니다 (전투기·아파치 선택)'); break;
         case 'KeyV': fireMissile(); break;
+        case 'KeyO': apSet(); break;
+        case 'KeyG': if (AC.kind !== 'heli') { S.landCfg = !S.landCfg; showTip('플랩·착륙장치 ' + (S.landCfg ? '내림' : '올림')); } break;
+        case 'BracketRight': setTimeScale(S.timeScale * 2); break;
+        case 'BracketLeft': setTimeScale(S.timeScale / 2); break;
+        case 'PageUp': case 'PageDown': e.preventDefault(); break;
         case 'KeyR': resetFlight(); break;
         case 'KeyI': toggleInvert(); break;
         case 'KeyT': toggleTerrain(); break;
@@ -489,7 +508,10 @@
     $('btnHelp').onclick = () => $('help').classList.toggle('hidden');
     $('btnTerrain').onclick = toggleTerrain;
     $('btnSound').onclick = () => { initAudio(); toggleSound(); };
-    $('selLoc').onchange = (e) => { resetFlight(LOCATIONS[+e.target.value]); e.target.blur(); };
+    $('selLoc').onchange = (e) => { setRoute(null); resetFlight(LOCATIONS[+e.target.value]); e.target.blur(); };
+    $('btnAP').onclick = () => apSet();
+    $('selTime').onchange = (e) => { setTimeScale(+e.target.value); e.target.blur(); };
+    $('btnBrief').onclick = () => $('briefPanel').classList.toggle('hidden');
     $('selAc').onchange = (e) => { setAircraft(+e.target.value); e.target.blur(); };
   }
   function toggleView() {
@@ -510,6 +532,24 @@
     $('btnTerrain').classList.toggle('on', terrainOn);
     bgMode = 'Esri 위성사진' + (terrainOn ? ' + 3D 지형' : ' (평지)');
     updateStatus();
+    if (S.route) setupRouteGround(S.route).then(() => { S.loc = routeStartLoc(S.route); drawRoute3D(S.route); });
+  }
+  function setTimeScale(v) {
+    S.timeScale = clamp(Math.round(v), 1, 64);
+    $('selTime').value = String(S.timeScale);
+    showTip('시간 배속 ×' + S.timeScale);
+  }
+  // 경로 적용 (null이면 자유 비행). restart면 출발 활주로에서 다시 시작
+  async function setRoute(R, restart) {
+    S.route = R;
+    NAV.dest = null;
+    if (!R) { drawRoute3D(null); $('btnBrief').style.display = 'none'; $('briefPanel').classList.add('hidden'); return; }
+    await setupRouteGround(R);
+    drawRoute3D(R);
+    $('briefPanel').innerHTML = '<div class="close" onclick="this.parentNode.classList.add(\'hidden\')">✕</div>' + briefHtml(R);
+    $('btnBrief').style.display = '';
+    NAV.fit = true;
+    if (restart) { AP.wp = 1; resetFlight(routeStartLoc(R)); }
   }
   function togglePause() {
     S.paused = !S.paused;
@@ -527,26 +567,32 @@
         if (h !== undefined) S.groundH = h;
       }
     } else {
-      S.groundH = viewer.scene.globe.getHeight(carto) ?? 0;
+      const h = viewer.scene.globe.getHeight(carto);
+      if (h !== undefined) S.groundH = h; else if (S.groundH === undefined) S.groundH = 0; // 타일 로딩 전이면 이전 값 유지
     }
   }
 
   // ---------- 물리 ----------
   function physics(dt) {
     const k = S.keys;
-    if (k.KeyW || k.ShiftLeft) S.throttle = clamp(S.throttle + 0.4 * dt, 0, 1);
-    if (k.KeyS || k.ControlLeft) S.throttle = clamp(S.throttle - 0.4 * dt, 0, 1);
-    S.throttle = clamp(S.throttle + pad.thr * 0.8 * dt, 0, 1);
+    if (!AP.on) {
+      if (k.KeyW || k.ShiftLeft) S.throttle = clamp(S.throttle + 0.4 * dt, 0, 1);
+      if (k.KeyS || k.ControlLeft) S.throttle = clamp(S.throttle - 0.4 * dt, 0, 1);
+      S.throttle = clamp(S.throttle + pad.thr * 0.8 * dt, 0, 1);
+    }
 
     const stick = stickInput();
-    const pitchIn = (S.invert ? 1 : -1) * clamp(stick.y + pad.y, -1, 1); // 기본: 위 = 기수 상승
-    const rollIn = clamp((S.rudderHeld ? 0 : stick.x) + pad.x, -1, 1);
+    let pitchIn = (S.invert ? 1 : -1) * clamp(stick.y + pad.y, -1, 1); // 기본: 위 = 기수 상승
+    let rollIn = clamp((S.rudderHeld ? 0 : stick.x) + pad.x, -1, 1);
     let yawIn = (S.rudderHeld ? stick.x : 0) + pad.yaw;
     if (k.KeyQ || k.KeyA) yawIn -= 1;
     if (k.KeyE || k.KeyD) yawIn += 1;
     yawIn = clamp(yawIn, -1, 1);
 
     const up = norm(V3.clone(C.Ellipsoid.WGS84.geodeticSurfaceNormal(S.pos)));
+    if (AP.on) ({ pitchIn, rollIn, yawIn } = (AC.kind === 'heli' ? apHeli : apFixedWing)(dt, fstate(up)));
+    if (!AP.on && S.route && S.onGround && S.speed < 2 && !S.arrived && S.agl !== undefined &&
+        gcDist(fstate(up), S.route.aim).d < 5000) arrive(); // 수동으로 도착 공항에 착륙·정지
     if (AC.kind === 'heli') { physicsHeli(dt, pitchIn, rollIn, yawIn, up); return; }
     const eff = clamp(S.speed / (P.vStall * 1.4), 0.15, 1);              // 저속에서는 조종면 효율 저하
 
@@ -557,12 +603,13 @@
 
     // 2) 경사 선회: 뱅크각에 따라 지면 기준 방위 회전
     const bank = Math.atan2(-dot(S.r, up), dot(S.u, up));
-    const lift = clamp((S.speed / P.vStall) ** 2, 0, 1);
+    const vS = P.vStall * (S.landCfg ? 0.85 : 1);           // 플랩을 내리면 실속 속도 감소
+    const lift = clamp((S.speed / vS) ** 2, 0, 1);
     const turn = clamp(G * Math.sin(bank) / Math.max(S.speed, 30), -0.6, 0.6) * lift;
     if (!S.onGround) rotateBody(up, -turn * dt);
 
     // 3) 실속 시 기수가 중력 방향으로 떨어짐
-    S.stall = !S.onGround && S.speed < P.vStall;
+    S.stall = !S.onGround && S.speed < vS;
     if (S.stall) {
       const axis = cross(S.f, mul(up, -1));
       const m = V3.magnitude(axis);
@@ -572,7 +619,7 @@
 
     // 4) 속도: 추력 - 항력 - 경로상 중력 성분
     const rho = Math.exp(-Math.max(0, C.Cartographic.fromCartesian(S.pos).height) / 8500);
-    let acc = S.throttle * P.thrustAcc - P.dragK * rho * S.speed * S.speed - G * dot(S.f, up);
+    let acc = S.throttle * P.thrustAcc - P.dragK * (S.landCfg ? 3.2 : 1) * rho * S.speed * S.speed - G * dot(S.f, up);
     if (S.onGround) acc -= (S.throttle < 0.05 ? 3 : 0.3);  // 바퀴 마찰/브레이크
     S.speed = Math.max(0, S.speed + acc * dt);
 
@@ -585,13 +632,14 @@
     S.vs = dot(vel, up);
 
     // 6) 지면 충돌 / 착륙
-    if (S.frame % 3 === 0) sampleGround();
+    if (S.groundDue) { S.groundDue = false; sampleGround(); }
     if (S.groundH !== undefined) {
       const carto = C.Cartographic.fromCartesian(S.pos);
       const agl = carto.height - S.groundH;
       S.agl = agl;
       S.pullUp = agl < 150 && S.vs < -15;
-      if (agl < P.gearHeight) {
+      // 지상에 있는 동안은 (렌더링 지형과 계산 높이가 조금 달라도) 지면에 붙어 있게 한다
+      if (agl < P.gearHeight || (S.onGround && S.vs <= 0.5)) {
         const pitch = Math.asin(clamp(dot(S.f, up), -1, 1));
         const gentle = S.vs > -7 && Math.abs(bank) < 20 * DEG && pitch > -10 * DEG && pitch < 25 * DEG;
         if (gentle || S.onGround) {
@@ -645,13 +693,13 @@
     S.speed = V3.magnitude(sub(S.vel, mul(up, S.vs)));
     S.stall = false;
 
-    if (S.frame % 3 === 0) sampleGround();
+    if (S.groundDue) { S.groundDue = false; sampleGround(); }
     if (S.groundH === undefined) { S.agl = undefined; return; }
     const carto = C.Cartographic.fromCartesian(S.pos);
     const agl = carto.height - S.groundH;
     S.agl = agl;
     S.pullUp = agl < 60 && S.vs < -8;
-    if (agl < P.gearHeight) {
+    if (agl < P.gearHeight || (S.onGround && S.vs <= 0.3)) {
       const gentle = S.vs > -5 && Math.abs(S.hRoll) < 20 * DEG && Math.abs(S.hPitch) < 20 * DEG && S.speed < 25;
       if (gentle || S.onGround) {
         if (!S.onGround) playTouchdown();
@@ -808,13 +856,31 @@
     ctx.beginPath(); ctx.moveTo(cx, 72); ctx.lineTo(cx - 6, 80); ctx.lineTo(cx + 6, 80); ctx.closePath(); ctx.fill();
     ctx.textAlign = 'center'; ctx.font = '600 14px Consolas, monospace';
     ctx.fillText(hdg.toFixed(0).padStart(3, '0') + '°', cx, 92);
+    // 자동조종·배속 표시
+    if (AP.on || S.timeScale > 1 || S.landCfg) {
+      const t = [];
+      if (AP.on) t.push('AP ' + (PHASE_KO[AP.phase] || AP.phase));
+      if (AP.on && AP.tgtHdg !== undefined) t.push('HDG ' + String(Math.round((AP.tgtHdg + 360) % 360)).padStart(3, '0'));
+      if (AP.on && AP.tgtAlt !== undefined) t.push('ALT ' + Math.round(AP.tgtAlt).toLocaleString() + ' m');
+      if (AP.on && typeof AP.tgtSpd === 'number') t.push('SPD ' + Math.round(AP.tgtSpd * 3.6) + ' km/h');
+      if (AP.on && AP.tgtSpd === 'max') t.push('추력 최대');
+      if (AP.on && AP.tgtSpd === 'idle') t.push('추력 아이들');
+      if (S.landCfg) t.push('플랩·기어');
+      if (S.timeScale > 1) t.push('×' + S.timeScale);
+      const txt = t.join('  ·  ');
+      ctx.save(); ctx.font = '600 13px "Malgun Gothic", Consolas, sans-serif'; ctx.textAlign = 'center';
+      const w = ctx.measureText(txt).width + 20;
+      ctx.shadowBlur = 0; ctx.fillStyle = 'rgba(10,25,40,.75)'; ctx.fillRect(cx - w / 2, 120, w, 22);
+      ctx.fillStyle = AP.on ? '#7dff9b' : '#ffd34d'; ctx.fillText(txt, cx, 131);
+      ctx.restore();
+    }
     // 목적지 방위 표시 (분홍 마름모)
     if (NAV.brg !== undefined) {
       const rel = ((NAV.brg - hdg + 540) % 360) - 180, bx = cx + clamp(rel, -38, 38) * 4;
       ctx.save(); ctx.fillStyle = '#ff3fc8';
       ctx.beginPath(); ctx.moveTo(bx, 60); ctx.lineTo(bx + 6, 66); ctx.lineTo(bx, 72); ctx.lineTo(bx - 6, 66); ctx.closePath(); ctx.fill();
       ctx.font = '600 12px "Malgun Gothic", sans-serif';
-      ctx.fillText('목적지 ' + (NAV.dist / 1000).toFixed(1) + ' km', cx, 110);
+      ctx.fillText((S.route ? '다음 경유점 ' : '목적지 ') + (NAV.dist / 1000).toFixed(1) + ' km', cx, 110);
       ctx.restore();
     }
 
@@ -854,6 +920,365 @@
     $('throttle').querySelector('.fill').style.height = `calc(${S.throttle * 100}% - 6px)`;
   }
 
+  // ---------- 공항 → 공항 경로 ----------
+  // 실제 공항·활주로 좌표(OurAirports)로 출발 활주로 → 대권(최단) 경로 → 도착 활주로 3° 최종접근 경로를 만든다.
+  // 순항 고도는 비행 방향에 따른 반원 규칙(동쪽 홀수 FL, 서쪽 짝수 FL)과 거리로 정한다. 실제 항공로(airway)와 바람은 반영하지 않는다.
+  const AIRPORTS = window.AIRPORTS || [];
+  const R_E = 6371000, TAN3 = Math.tan(3 * DEG);
+  const wrap180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+  function gcDest(lat, lon, brgDeg, d) {
+    const p1 = lat * DEG, l1 = lon * DEG, th = brgDeg * DEG, dl = d / R_E;
+    const p2 = Math.asin(Math.sin(p1) * Math.cos(dl) + Math.cos(p1) * Math.sin(dl) * Math.cos(th));
+    const l2 = l1 + Math.atan2(Math.sin(th) * Math.sin(dl) * Math.cos(p1), Math.cos(dl) - Math.sin(p1) * Math.sin(p2));
+    return { lat: p2 / DEG, lon: ((l2 / DEG + 540) % 360) - 180 };
+  }
+  function gcInterp(a, b, f) {
+    const p1 = a.lat * DEG, l1 = a.lon * DEG, p2 = b.lat * DEG, l2 = b.lon * DEG;
+    const d = gcDist(a, b).d / R_E;
+    if (d < 1e-9) return { lat: a.lat, lon: a.lon };
+    const A = Math.sin((1 - f) * d) / Math.sin(d), B = Math.sin(f * d) / Math.sin(d);
+    const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
+    const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
+    const z = A * Math.sin(p1) + B * Math.sin(p2);
+    return { lat: Math.atan2(z, Math.hypot(x, y)) / DEG, lon: Math.atan2(y, x) / DEG };
+  }
+  const apByIcao = (icao) => AIRPORTS.find((a) => a.icao === icao);
+  function rwyEnd(ap, code) { // code = '활주로번호:a|b' (a = le 끝에서 he 방향으로 이착륙)
+    const [i, s] = code.split(':'), r = ap.rwy[+i];
+    const A = { lat: r.le[0], lon: r.le[1], elev: r.leE, disp: r.leDisp }, B = { lat: r.he[0], lon: r.he[1], elev: r.heE, disp: r.heDisp };
+    const from = s === 'a' ? A : B, to = s === 'a' ? B : A;
+    return { code, ident: s === 'a' ? r.a : r.b, len: r.len, from, to, hdg: gcDist(from, to).brg, elev: from.elev };
+  }
+  function runwayCodes(ap) { return ap.rwy.flatMap((_, i) => [i + ':a', i + ':b']); }
+  function bestRunway(ap, course) {
+    let best = null, bd = 1e9;
+    for (const c of runwayCodes(ap)) {
+      const re = rwyEnd(ap, c), d = Math.abs(wrap180(re.hdg - course)) - re.len / 1e5; // 같은 방향이면 긴 활주로
+      if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+  }
+  function perf(ac) {
+    if (ac.kind === 'light') return { cruiseSpd: 60, climbSpd: 42, appSpd: 34, vsMax: 3.5, vsMin: -4.5, bankMax: 25, flare: 4 };
+    if (ac.kind === 'fighter') return { cruiseSpd: 260, climbSpd: 180, appSpd: 75, vsMax: 40, vsMin: -30, bankMax: 45, flare: 7 };
+    if (ac.kind === 'heli') return { cruiseSpd: 65, climbSpd: 40, appSpd: 15, vsMax: 6, vsMin: -5, bankMax: 20, flare: 0 };
+    return { cruiseSpd: 230, climbSpd: 140, appSpd: Math.round(ac.vStall * 1.3), vsMax: 12, vsMin: -15, bankMax: 25, flare: 9 };
+  }
+  function cruiseLevel(ac, dist, course, depElev, arrElev) {
+    const east = ((course % 360) + 360) % 360 < 180;
+    if (ac.kind === 'heli') return { m: Math.max(depElev, arrElev) + 450, label: '대지 약 450 m (시계비행)', rule: '' };
+    const pf = perf(ac), tanClimb = pf.vsMax / pf.climbSpd;
+    const fit = (alt) => (alt - depElev) / tanClimb + (alt - arrElev) / TAN3 < dist * 0.85; // 상승+강하가 경로 안에 들어가는지
+    if (ac.kind === 'light') {
+      let ft = dist < 150e3 ? (east ? 3500 : 4500) : (east ? 5500 : 6500);
+      while (ft > 1500 && !fit(ft * 0.3048)) ft -= 2000;
+      return { m: ft * 0.3048, label: ft.toLocaleString() + ' ft (' + Math.round(ft * 0.3048).toLocaleString() + ' m)',
+        rule: (east ? '동쪽 방향: 홀수천+500 ft' : '서쪽 방향: 짝수천+500 ft') + ' (시계비행 반원 규칙)' };
+    }
+    const km = dist / 1000;
+    let k = km < 200 ? 16 : km < 400 ? 22 : km < 700 ? 28 : km < 1500 ? 34 : 36; // 천 ft 단위
+    if ((k % 2 === 1) !== east) k += 1;
+    while (k > 6 && !fit(k * 1000 * 0.3048)) k -= 2;
+    return { m: k * 1000 * 0.3048, label: 'FL' + String(k * 10).padStart(3, '0') + ' (' + Math.round(k * 304.8).toLocaleString() + ' m)',
+      rule: (east ? '동쪽 방향(000~179°): 홀수 FL' : '서쪽 방향(180~359°): 짝수 FL') + ' (반원 규칙)' };
+  }
+  function planRoute(depIcao, depCode, arrIcao, arrCode, ac) {
+    const dep = apByIcao(depIcao), arr = apByIcao(arrIcao);
+    if (!dep || !arr || dep === arr) return null;
+    const D0 = rwyEnd(dep, depCode), A0 = rwyEnd(arr, arrCode), pf = perf(ac), heli = ac.kind === 'heli', light = ac.kind === 'light';
+    const wps = [{ name: dep.icao + ' ' + D0.ident, lat: D0.from.lat, lon: D0.from.lon, kind: 'dep' }];
+    const out = gcDest(D0.to.lat, D0.to.lon, D0.hdg, heli ? 1500 : light ? 3000 : 6000);
+    wps.push({ name: '출발 상승', lat: out.lat, lon: out.lon, kind: 'climb' });
+    const aim = gcDest(A0.from.lat, A0.from.lon, A0.hdg, (A0.from.disp || 0) + (heli ? 0 : light ? 150 : 300));
+    const back = (A0.hdg + 180) % 360;
+    const faf = gcDest(aim.lat, aim.lon, back, light ? 5000 : 11000), iaf = gcDest(aim.lat, aim.lon, back, light ? 10000 : 28000);
+    const enrEnd = heli ? aim : iaf;
+    const dEnr = gcDist(out, enrEnd).d, nSeg = Math.max(1, Math.ceil(dEnr / 150e3));
+    for (let i = 1; i < nSeg; i++) wps.push({ name: 'WP' + i, ...gcInterp(out, enrEnd, i / nSeg), kind: 'enr' });
+    let idxFAF;
+    if (heli) { idxFAF = wps.length; wps.push({ name: arr.icao + ' 착륙 지점', ...aim, kind: 'aim' }); }
+    else {
+      wps.push({ name: 'IAF (최초접근)', ...iaf, kind: 'iaf' });
+      idxFAF = wps.length;
+      wps.push({ name: 'FAF (최종접근)', ...faf, kind: 'faf' });
+      wps.push({ name: arr.icao + ' ' + A0.ident + ' 접지점', ...aim, kind: 'aim' });
+    }
+    let acc = 0;
+    for (let i = 0; i < wps.length; i++) { if (i) acc += gcDist(wps[i - 1], wps[i]).d; wps[i].cum = acc; }
+    const total = acc;
+    for (const w of wps) w.toAim = total - w.cum;
+    const g = gcDist(dep, arr), course = gcDist(out, enrEnd).brg, finalCourse = (gcDist(enrEnd, out).brg + 180) % 360;
+    const cl = cruiseLevel(ac, total, course, D0.elev, A0.elev);
+    const R = { dep, arr, D0, A0, wps, aim, idxFAF, total, gcd: g.d, course, finalCourse, cruise: cl.m, cruiseLabel: cl.label, rule: cl.rule,
+      pf, depGround: D0.elev, aimGround: A0.elev, heli, light, acName: ac.name, tanClimb: pf.vsMax / pf.climbSpd };
+    // 계획 고도 프로파일·예상 시간 (무풍, 1 km 간격 적분)
+    let t = 0, toc = null, tod = null;
+    for (let x = 0; x < total; x += 1000) {
+      const alt = profileAlt(R, x), spd = profileSpd(R, x, alt);
+      if (toc === null && alt >= R.cruise - 1) toc = x;
+      if (toc !== null && tod === null && alt < R.cruise - 1) tod = total - x;
+      t += Math.min(1000, total - x) / spd;
+    }
+    R.toc = toc; R.tod = tod; R.timeSec = t + (heli ? 60 : 90); // 이륙 활주 등
+    for (const w of wps) w.alt = profileAlt(R, w.cum);
+    return R;
+  }
+  function profileAlt(R, x) { // 출발점에서 x m 지점의 계획 고도 (해발 m)
+    const dRem = R.total - x;
+    if (R.heli) return Math.min(R.cruise, R.depGround + 30 + x * 0.1, R.aimGround + Math.max(0, dRem - 300) * 0.1);
+    return Math.min(R.cruise, R.depGround + x * R.tanClimb, R.aimGround + dRem * TAN3);
+  }
+  function profileSpd(R, x, alt) {
+    const dRem = R.total - x, pf = R.pf;
+    if (dRem < (R.light ? 12e3 : 45e3)) return Math.max(pf.appSpd, R.heli ? 25 : 0);
+    return alt - R.depGround < 3000 && !R.heli ? pf.climbSpd : pf.cruiseSpd;
+  }
+  const fmtDur = (s) => s >= 3600 ? `${Math.floor(s / 3600)}시간 ${Math.round((s % 3600) / 60)}분` : `${Math.max(1, Math.round(s / 60))}분`;
+  const fmtLat = (v, p, m) => Math.abs(v).toFixed(4) + '°' + (v >= 0 ? p : m);
+  function briefHtml(R, compact) {
+    const kmh = (v) => Math.round(v * 3.6) + ' km/h', kt = (v) => Math.round(v * 1.944) + ' kt';
+    const pf = R.pf;
+    let h = `<b>${R.dep.icao} ${R.dep.name}</b> → <b>${R.arr.icao} ${R.arr.name}</b><br>` +
+      `출발 활주로 <b>${R.D0.ident}</b> (길이 ${R.D0.len.toLocaleString()} m, 표고 ${Math.round(R.D0.elev)} m, 방위 ${R.D0.hdg.toFixed(0)}°)<br>` +
+      `도착 활주로 <b>${R.A0.ident}</b> (길이 ${R.A0.len.toLocaleString()} m, 표고 ${Math.round(R.A0.elev)} m, 방위 ${R.A0.hdg.toFixed(0)}°)<br>` +
+      `공항 간 대권 거리 <b>${(R.gcd / 1000).toFixed(0)} km</b> (${(R.gcd / 1852).toFixed(0)} NM) · 비행 경로 ${(R.total / 1000).toFixed(0)} km<br>` +
+      `순항 진로 ${R.course.toFixed(0)}° (진북 기준) · 순항 고도 <b>${R.cruiseLabel}</b>${R.rule ? '<br><small>' + R.rule + '</small>' : ''}<br>` +
+      `순항 속도 ${kmh(pf.cruiseSpd)} (${kt(pf.cruiseSpd)}) · 접근 속도 ${kmh(Math.max(pf.appSpd, 1))}<br>` +
+      (R.heli ? '' : `상승 완료(TOC) 출발 후 ${R.toc != null ? (R.toc / 1000).toFixed(0) + ' km' : '—'} · ` +
+        `강하 시작(TOD) 도착 전 ${R.tod != null ? (R.tod / 1000).toFixed(0) + ' km' : '—'} · 최종접근 활공각 3°<br>`) +
+      `예상 비행시간 <b>${fmtDur(R.timeSec)}</b> (${R.acName}, 무풍 기준)`;
+    if (!compact) {
+      h += '<table><tr><th>경유점</th><th>위치</th><th>계획 고도</th><th>누적</th></tr>' +
+        R.wps.map((w) => `<tr><td>${w.name}</td><td>${fmtLat(w.lat, 'N', 'S')} ${fmtLat(w.lon, 'E', 'W')}</td>` +
+          `<td>${Math.round(w.alt).toLocaleString()} m</td><td>${(w.cum / 1000).toFixed(0)} km</td></tr>`).join('') + '</table>';
+    }
+    h += '<small>※ 공항·활주로 좌표와 표고는 실제 데이터(OurAirports)입니다. 경로는 실제 항공로·관제 지시가 아니라 대권 경로와 표준 상승·3° 강하로 계산했고, 바람은 반영하지 않았습니다.</small>';
+    return h;
+  }
+  let routeEnts = [];
+  function drawRoute3D(R) {
+    for (const e of routeEnts) viewer.entities.remove(e);
+    routeEnts = [];
+    if (!R) return;
+    const pts = [];
+    for (let i = 1; i < R.wps.length; i++) {
+      const a = R.wps[i - 1], b = R.wps[i], seg = b.cum - a.cum, n = Math.max(1, Math.ceil(seg / 4000));
+      for (let k = i === 1 ? 0 : 1; k <= n; k++) {
+        const p = gcInterp(a, b, k / n), x = a.cum + seg * k / n;
+        pts.push(V3.fromDegrees(p.lon, p.lat, profileAlt(R, x) + (x < 1 ? 3 : 0)));
+      }
+    }
+    const mat = C.Color.fromCssColorString('#ff3fc8').withAlpha(0.85);
+    routeEnts.push(viewer.entities.add({ polyline: { positions: pts, width: 3, material: mat, depthFailMaterial: mat.withAlpha(0.35), arcType: C.ArcType.NONE } }));
+    for (const w of R.wps) {
+      if (w.kind === 'enr' || w.kind === 'climb') continue;
+      routeEnts.push(viewer.entities.add({
+        position: V3.fromDegrees(w.lon, w.lat, w.alt + 5),
+        point: { pixelSize: 8, color: C.Color.fromCssColorString('#ff3fc8'), outlineColor: C.Color.WHITE, outlineWidth: 1.5,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY },
+        label: { text: w.name, font: '13px "Malgun Gothic", sans-serif', fillColor: C.Color.WHITE, outlineColor: C.Color.BLACK, outlineWidth: 3,
+          style: C.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new C.Cartesian2(0, -16), disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          distanceDisplayCondition: new C.DistanceDisplayCondition(0, 4e5) },
+      }));
+    }
+  }
+  async function groundHeightAt(lat, lon, fallback) {
+    const c = C.Cartographic.fromDegrees(lon, lat);
+    try {
+      if (tileset) {
+        const [r] = await viewer.scene.sampleHeightMostDetailed([c], [planePrim, rotorPrim].filter(Boolean));
+        if (r && r.height != null && isFinite(r.height)) return r.height;
+      } else if (terrainOn && terrainProvider) {
+        const [r] = await C.sampleTerrainMostDetailed(terrainProvider, [c]);
+        if (r && isFinite(r.height)) return r.height;
+      } else return 0; // 평지(타원체)
+    } catch (err) { console.warn(err); }
+    return fallback;
+  }
+  async function setupRouteGround(R) { // 실제로 그려지는 지면 높이에 맞춰 출발·도착 기준 고도를 잡는다
+    R.depGround = await groundHeightAt(R.D0.from.lat, R.D0.from.lon, R.D0.elev);
+    R.aimGround = await groundHeightAt(R.aim.lat, R.aim.lon, R.A0.elev);
+    for (const w of R.wps) w.alt = profileAlt(R, w.cum);
+  }
+  function routeStartLoc(R) {
+    return { name: R.dep.icao + ' 활주로 ' + R.D0.ident, lat: R.D0.from.lat, lon: R.D0.from.lon, hdg: R.D0.hdg,
+      airport: true, groundH: R.depGround, alt: R.depGround + 3 };
+  }
+
+  // ---------- 자동조종 (O 키) ----------
+  // 자유 비행: 켠 순간의 방위·고도·속도 유지 (W/S 속도, Q/E 방위, PageUp/PageDown 고도 조절, 지도 목적지가 있으면 그쪽으로)
+  // 공항 → 공항: 이륙 활주 → 상승 → 순항 → 3° 강하 → 활주로 중심선 정렬 → 플레어 → 착륙 활주·정지까지 자동
+  const AP = { on: false, phase: '', wp: 1, hdg: 0, alt: 0, spd: 0, prevSpd: 0 };
+  const PHASE_KO = { TO_ROLL: '이륙 활주', ROTATE: '이륙', CLIMB: '상승', CRUISE: '순항', DESCENT: '강하', APPROACH: '접근',
+    FINAL: '최종접근', FLARE: '플레어', ROLLOUT: '착륙 활주', LAND: '착륙(수직 하강)', HOVER: '정지 비행', HOLD: '고도·방위 유지', ARRIVED: '도착' };
+  function fstate(up) {
+    up = up || norm(V3.clone(C.Ellipsoid.WGS84.geodeticSurfaceNormal(S.pos)));
+    const { e, n } = enu(S.pos), c = C.Cartographic.fromCartesian(S.pos);
+    return { lat: c.latitude / DEG, lon: c.longitude / DEG, alt: c.height,
+      hdg: (Math.atan2(dot(S.f, e), dot(S.f, n)) / DEG + 360) % 360,
+      pitch: Math.asin(clamp(dot(S.f, up), -1, 1)), bank: Math.atan2(-dot(S.r, up), dot(S.u, up)),
+      spd: S.speed, vs: S.vs || 0, up, e, n };
+  }
+  function apSet(on) {
+    AP.on = on === undefined ? !AP.on : on;
+    if (AP.on) {
+      const st = fstate();
+      AP.hdg = st.hdg; AP.alt = st.alt; AP.spd = AC.kind === 'heli' ? Math.max(0, st.spd) : Math.max(st.spd, P.vStall * 1.4);
+      AP.prevSpd = st.spd;
+      if (S.route) {
+        if (S.onGround && S.speed < 20) { AP.phase = 'TO_ROLL'; AP.wp = 1; }
+        else { AP.phase = 'CLIMB'; AP.wp = nextWpIndex(st); }
+      } else AP.phase = 'HOLD';
+      S.stickActive = false;
+    }
+    $('btnAP').textContent = '자동조종: ' + (AP.on ? '켬' : '끔');
+    $('btnAP').classList.toggle('on', AP.on);
+  }
+  function nextWpIndex(st) { // 지금 지나고 있는 구간(경유점 i-1 → i)을 찾아 i를 돌려준다
+    const R = S.route;
+    let best = 1, bd = 1e12;
+    for (let i = 1; i < R.wps.length; i++) {
+      const a = R.wps[i - 1], b = R.wps[i];
+      const excess = gcDist(st, a).d + gcDist(st, b).d - (b.cum - a.cum); // 구간에서 벗어난 정도
+      if (excess < bd) { bd = excess; best = i; }
+    }
+    return best;
+  }
+  function finalGeom(R) { // 도착 활주로 중심선 기준 (조준점에서 앞쪽 = 착륙 방향)
+    if (!R.fw) {
+      const p = V3.fromDegrees(R.aim.lon, R.aim.lat, 0), { e, n } = enu(p), h = R.A0.hdg * DEG;
+      R.aimPos = p; R.fw = add(mul(n, Math.cos(h)), mul(e, Math.sin(h))); R.rt = sub(mul(e, Math.cos(h)), mul(n, Math.sin(h)));
+    }
+    const v = sub(S.pos, R.aimPos);
+    return { along: dot(v, R.fw), cross: dot(v, R.rt) };
+  }
+  function arrive() {
+    AP.phase = 'ARRIVED';
+    apSet(false);
+    const R = S.route;
+    showMsg('🛬 ' + (R ? R.arr.icao + ' ' + R.arr.name + ' 도착!' : '착륙 완료') +
+      '<br><span style="font-size:16px">' + (R ? '비행 거리 ' + (R.total / 1000).toFixed(0) + ' km · R 키로 다시 출발' : '') + '</span>');
+    S.arrived = true;
+  }
+  // 자유 비행 중 키로 목표값 조절
+  function apKeys(dt) {
+    const k = S.keys;
+    if (k.KeyW || k.ShiftLeft) AP.spd += 10 * dt;
+    if (k.KeyS || k.ControlLeft) AP.spd = Math.max(AC.kind === 'heli' ? 0 : P.vStall * 1.2, AP.spd - 10 * dt);
+    if (k.KeyQ || k.KeyA) AP.hdg = (AP.hdg - 25 * dt + 360) % 360;
+    if (k.KeyE || k.KeyD) AP.hdg = (AP.hdg + 25 * dt) % 360;
+    if (k.PageUp) AP.alt += 100 * dt;
+    if (k.PageDown) AP.alt -= 100 * dt;
+  }
+  function autoThrottle(dt, st, spdT) {
+    if (spdT === 'max') { S.throttle = Math.min(1, S.throttle + 0.8 * dt); return; }
+    if (spdT === 'idle') { S.throttle = Math.max(0, S.throttle - 1.0 * dt); return; }
+    const acc = (st.spd - AP.prevSpd) / Math.max(dt, 1e-3);
+    S.throttle = clamp(S.throttle + clamp(0.03 * (spdT - st.spd) - 0.2 * acc, -0.5, 0.5) * dt, 0, 1);
+  }
+  function apFixedWing(dt, st) {
+    const R = S.route, pf = perf(AC);
+    let hdgT = AP.hdg, vsd = 0, spdT = AP.spd, pitchT = null;
+    const eff = clamp(S.speed / (P.vStall * 1.4), 0.15, 1);
+    if (!R) {
+      apKeys(dt);
+      if (NAV.dest) hdgT = gcDist(st, NAV.dest).brg;
+      vsd = clamp(0.08 * (AP.alt - st.alt), pf.vsMin, pf.vsMax);
+      S.landCfg = false; AP.tgtAlt = AP.alt; AP.phase = 'HOLD';
+    } else if (AP.phase === 'TO_ROLL' || AP.phase === 'ROTATE') {
+      hdgT = R.D0.hdg; spdT = 'max'; S.landCfg = false;
+      if (AP.phase === 'TO_ROLL' && st.spd > P.vStall * 1.2) AP.phase = 'ROTATE';
+      if (AP.phase === 'ROTATE') { pitchT = (AC.kind === 'light' ? 9 : AC.kind === 'fighter' ? 12 : 8) * DEG; }
+      if (AP.phase === 'ROTATE' && !S.onGround && (S.agl ?? 99) > 25) AP.phase = 'CLIMB';
+    } else if (AP.phase === 'ROLLOUT') {
+      hdgT = R.A0.hdg; spdT = 'idle';
+      if (st.spd < 1.5) { arrive(); return { pitchIn: 0, rollIn: 0, yawIn: 0 }; }
+    } else {
+      // 경유점 진행 (선회 반경만큼 미리 다음 경유점으로)
+      let wp = R.wps[AP.wp], dWp = gcDist(st, wp);
+      if (AP.wp < R.wps.length - 1) {
+        const nx = R.wps[AP.wp + 1], turn = Math.abs(wrap180(gcDist(wp, nx).brg - dWp.brg));
+        const rT = st.spd * st.spd / (G * Math.tan(pf.bankMax * DEG));
+        if (dWp.d < Math.max(rT * Math.tan(Math.min(turn, 120) * DEG / 2) + 300, 900)) { AP.wp++; wp = R.wps[AP.wp]; dWp = gcDist(st, wp); }
+      }
+      let dRem = dWp.d + wp.toAim;
+      const final = AP.wp >= R.idxFAF;
+      if (final) { // 활주로 중심선 추적 (오차 100 m당 2°, 최대 30°로 진입)
+        const g = finalGeom(R);
+        hdgT = R.A0.hdg - clamp(g.cross * 0.02, -30, 30);
+        dRem = Math.max(0, -g.along);
+      } else hdgT = dWp.brg;
+      const aimAlt = R.aimGround + P.gearHeight;
+      const tgtAlt = Math.min(R.cruise, aimAlt + dRem * TAN3);
+      const onPath = tgtAlt < R.cruise - 1;
+      vsd = clamp(0.08 * (tgtAlt - st.alt) + (onPath ? -st.spd * TAN3 : 0), pf.vsMin, pf.vsMax);
+      const appD = AC.kind === 'light' ? 12e3 : 45e3;
+      spdT = dRem < appD ? pf.appSpd : (st.alt - R.depGround < 3000 ? pf.climbSpd : pf.cruiseSpd);
+      S.landCfg = dRem < appD + 8e3;
+      AP.phase = final ? 'FINAL' : dRem < appD + 20e3 && onPath ? 'APPROACH' : onPath ? 'DESCENT' : st.alt < R.cruise - 60 ? 'CLIMB' : 'CRUISE';
+      if (final && S.agl !== undefined && S.agl < pf.flare + P.gearHeight) { AP.phase = 'FLARE'; vsd = -1.2; spdT = 'idle'; hdgT = R.A0.hdg; }
+      if (final && S.onGround) AP.phase = 'ROLLOUT';
+      AP.tgtAlt = tgtAlt; AP.dRem = dRem;
+    }
+    AP.tgtSpd = spdT; AP.tgtHdg = hdgT;
+    // 횡 조종: 방위 오차 → 목표 뱅크 → 롤 / 지상에서는 방향타로 조향
+    const hErr = wrap180(hdgT - st.hdg);
+    let rollIn, yawIn = 0, pitchIn;
+    if (S.onGround) { rollIn = clamp(-st.bank * 3, -1, 1); yawIn = clamp(hErr * 0.2, -1, 1); }
+    else {
+      const bankT = clamp(hErr * 1.5, -pf.bankMax, pf.bankMax) * DEG;
+      rollIn = clamp((bankT - st.bank) * 2.5 / (P.maxRoll * eff), -1, 1);
+    }
+    // 종 조종: 목표 승강률 → 목표 경로각 → 피치
+    if (pitchT !== null) pitchIn = clamp((pitchT - st.pitch) * 2 / (P.maxPitch * eff), -1, 1);
+    else if (S.onGround) pitchIn = st.pitch > 0.5 * DEG ? -1 : 0;
+    else {
+      const gamT = Math.asin(clamp(vsd / Math.max(st.spd, 1), -0.6, 0.6)), gam = Math.asin(clamp(st.vs / Math.max(st.spd, 1), -1, 1));
+      pitchIn = clamp(1.6 * (gamT - gam) / (P.maxPitch * eff * Math.max(0.5, Math.cos(st.bank))), -1, 1);
+    }
+    autoThrottle(dt, st, spdT);
+    AP.prevSpd = st.spd;
+    return { pitchIn, rollIn, yawIn };
+  }
+  function apHeli(dt, st) {
+    const R = S.route, pf = perf(AC);
+    let hdgT = AP.hdg, altT = AP.alt, spdT = AP.spd, land = false, brgT = null; // brgT: 이동 방향(없으면 기수 방향)
+    if (!R) {
+      apKeys(dt);
+      if (NAV.dest) { const g = gcDist(st, NAV.dest); if (g.d > 60) hdgT = g.brg; brgT = g.brg; spdT = Math.min(AP.spd || pf.cruiseSpd, g.d * 0.05); }
+      AP.phase = spdT < 1 ? 'HOVER' : 'HOLD';
+    } else if (AP.phase === 'TO_ROLL') {
+      hdgT = R.D0.hdg; altT = R.depGround + 60; spdT = 0;
+      if ((S.agl ?? 0) > 25) AP.phase = 'CLIMB';
+    } else if (AP.phase === 'LAND') {
+      hdgT = AP.hdg; spdT = 0; land = true;
+      if (S.onGround) { arrive(); return { pitchIn: 0, rollIn: 0, yawIn: 0 }; }
+    } else {
+      let wp = R.wps[AP.wp], dWp = gcDist(st, wp);
+      if (AP.wp < R.wps.length - 1 && dWp.d < 300) { AP.wp++; wp = R.wps[AP.wp]; dWp = gcDist(st, wp); }
+      const dRem = dWp.d + wp.toAim;
+      if (dWp.d > 60) hdgT = dWp.brg; else hdgT = AP.hdgHold ?? (AP.hdgHold = st.hdg);
+      if (dWp.d > 60) AP.hdgHold = undefined;
+      brgT = dWp.brg;
+      altT = Math.min(R.cruise, R.aimGround + 30 + Math.max(0, dRem - 300) * 0.1);
+      spdT = Math.min(pf.cruiseSpd, Math.max(0, dRem - 18) * 0.1);
+      AP.phase = dRem < 1500 ? 'APPROACH' : st.alt < R.cruise - 30 ? 'CLIMB' : 'CRUISE';
+      if (dRem < 25 && st.spd < 4) { AP.phase = 'LAND'; AP.hdg = st.hdg; }
+      AP.tgtAlt = altT; AP.dRem = dRem;
+    }
+    AP.tgtSpd = spdT; AP.tgtHdg = hdgT; AP.tgtAlt = land ? undefined : altT;
+    const { e, n } = st, h = st.hdg * DEG;
+    const f0 = add(mul(n, Math.cos(h)), mul(e, Math.sin(h))), r0 = sub(mul(e, Math.cos(h)), mul(n, Math.sin(h)));
+    const fwd = dot(S.vel, f0), lat = dot(S.vel, r0);
+    const rel = brgT === null ? 0 : wrap180(brgT - st.hdg) * DEG;   // 목표 이동 방향을 기체 기준 전·측방 속도로 나눔
+    const yawIn = clamp(wrap180(hdgT - st.hdg) * 0.05, -1, 1);
+    const pitchIn = clamp(-(spdT * Math.cos(rel) - fwd) * 0.06, -1, 1);
+    const rollIn = clamp((spdT * Math.sin(rel) - lat) * 0.08, -1, 1);
+    const vsd = land ? -1.6 : clamp(0.15 * (altT - st.alt), pf.vsMin, pf.vsMax);
+    S.throttle = clamp(S.throttle + clamp(0.3 * (vsd - st.vs), -0.6, 0.6) * dt, 0, 1);
+    return { pitchIn, rollIn, yawIn };
+  }
+
   // ---------- 무장: 기관포·유도 미사일, 표적 풍선 ----------
   // Space(누르고 있기) = 기관포, V = 미사일(전방 25° 안의 가장 가까운 표적을 자동 조준·추적)
   const W = { gunAmmo: 0, msl: 0, cool: 0, bullets: [], missiles: [], smoke: [], booms: [], targets: [], kills: 0, lock: null, respawnAt: 0 };
@@ -876,7 +1301,7 @@
     for (const t of W.targets) viewer.entities.remove(t.ent);
     W.targets = [];
     W.kills = 0;
-    if (!AC.weapons) return;
+    if (!AC.weapons || S.route) return;
     const { e, n, up } = enu(S.pos);
     const base = C.Cartographic.fromCartesian(S.pos).height;
     const hdg = Math.atan2(dot(S.f, e), dot(S.f, n));
@@ -1132,6 +1557,9 @@
     $('navIn').onclick = () => navZoom(1);
     $('navOut').onclick = () => navZoom(-1);
     $('navClear').onclick = () => { NAV.dest = null; };
+    $('navFit').onclick = () => { NAV.fit = !NAV.fit; $('navFit').classList.toggle('on', NAV.fit); };
+    $('navBig').onclick = () => { $('nav').classList.toggle('big'); $('navBig').textContent = $('nav').classList.contains('big') ? '작게' : '크게'; navResize(); };
+    $('navFit').classList.toggle('on', !!NAV.fit);
     $('navType').onclick = () => {
       NAV.sat = !NAV.sat;
       $('navType').textContent = NAV.sat ? '지도' : '위성';
@@ -1145,7 +1573,51 @@
     $('navMap').innerHTML = ''; $('navMap').style.display = 'none';
     NAV.note = why;
   }
+  function routeFit(R, W, H) {
+    const key = W + 'x' + H;
+    if (R.fitKey === key) return R.fit;
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    const lon0 = R.wps[0].lon;
+    for (const w of R.wps) {
+      const m = merc(w.lat, w.lon + 360 * Math.round((lon0 - w.lon) / 360), 0);
+      x0 = Math.min(x0, m.x); x1 = Math.max(x1, m.x); y0 = Math.min(y0, m.y); y1 = Math.max(y1, m.y);
+    }
+    const z = clamp(Math.floor(Math.log2(Math.min(W * 0.8 / Math.max(x1 - x0, 1e-6), H * 0.75 / Math.max(y1 - y0, 1e-6)))), 2, 13);
+    const ctr = unmerc((x0 + x1) / 2, (y0 + y1) / 2, 0);
+    R.fitKey = key; R.fit = { lat: ctr.lat, lon: ((ctr.lon + 540) % 360) - 180, z };
+    return R.fit;
+  }
+  function drawRouteOn(g, R, px, active) { // 2D 지도(미니맵·시작 화면)에 경로 그리기
+    g.save();
+    g.lineWidth = 3; g.strokeStyle = '#ff3fc8'; g.lineJoin = 'round';
+    g.beginPath();
+    R.wps.forEach((w, i) => {
+      if (i === 0) { g.moveTo(...px(w.lat, w.lon)); return; }
+      const a = R.wps[i - 1], n = Math.max(1, Math.ceil((w.cum - a.cum) / 50e3));
+      for (let k = 1; k <= n; k++) { const q = gcInterp(a, w, k / n); g.lineTo(...px(q.lat, q.lon)); }
+    });
+    g.stroke();
+    g.font = '600 11px "Malgun Gothic", sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+    R.wps.forEach((w, i) => {
+      const [x, y] = px(w.lat, w.lon);
+      g.fillStyle = i === active ? '#ffe600' : '#ff3fc8'; g.strokeStyle = '#fff'; g.lineWidth = 1.2;
+      g.beginPath(); g.arc(x, y, i === active ? 5 : 3.2, 0, 7); g.fill(); g.stroke();
+    });
+    for (const [ap, w] of [[R.dep, R.wps[0]], [R.arr, R.wps[R.wps.length - 1]]]) {
+      const [x, y] = px(w.lat, w.lon);
+      g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.75)'; g.fillStyle = '#fff';
+      g.strokeText(ap.icao, x + 7, y - 9); g.fillText(ap.icao, x + 7, y - 9);
+    }
+    g.restore();
+  }
+  function navResize() {
+    const r = navCv.getBoundingClientRect();
+    navCv.width = r.width * dpr; navCv.height = r.height * dpr;
+    if (S.route) S.route.fitKey = null;
+    if (NAV.gmap) google.maps.event.trigger(NAV.gmap, 'resize');
+  }
   function navZoom(d) {
+    NAV.fit = false; $('navFit').classList.toggle('on', false);
     NAV.z = clamp(NAV.z + d, 4, 17);
     if (NAV.gmap) NAV.gmap.setZoom(NAV.z);
   }
@@ -1170,20 +1642,23 @@
       if (!lp || Math.abs(lp.lat - NAV.lat) + Math.abs(lp.lon - NAV.lon) > 1e-5) NAV.track.push({ lat: NAV.lat, lon: NAV.lon });
       if (NAV.track.length > 1500) NAV.track.shift();
     }
-    // 지도 중심 = 비행기. Google 지도는 1px 이상 움직였을 때만 갱신
-    const p = merc(NAV.lat, NAV.lon, NAV.z);
+    // 지도 중심 = 비행기 (전체 경로 보기면 경로 전체가 들어오게). Google 지도는 1px 이상 움직였을 때만 갱신
+    let cLat = NAV.lat, cLon = NAV.lon, z = NAV.z;
+    if (NAV.fit && S.route) ({ lat: cLat, lon: cLon, z } = routeFit(S.route, navCv.width / dpr, navCv.height / dpr));
+    NAV.zEff = z;
+    const p = merc(cLat, cLon, z);
     if (NAV.gmap) {
-      if (Math.abs(p.x - NAV.gx) >= 1 || Math.abs(p.y - NAV.gy) >= 1 || NAV.gz !== NAV.z) {
-        NAV.gmap.moveCamera({ center: { lat: NAV.lat, lng: NAV.lon }, zoom: NAV.z });
-        NAV.gx = p.x; NAV.gy = p.y; NAV.gz = NAV.z; NAV.cLat = NAV.lat; NAV.cLon = NAV.lon;
+      if (Math.abs(p.x - NAV.gx) >= 1 || Math.abs(p.y - NAV.gy) >= 1 || NAV.gz !== z) {
+        NAV.gmap.moveCamera({ center: { lat: cLat, lng: cLon }, zoom: z });
+        NAV.gx = p.x; NAV.gy = p.y; NAV.gz = z; NAV.cLat = cLat; NAV.cLon = cLon;
       }
-    } else { NAV.cLat = NAV.lat; NAV.cLon = NAV.lon; }
+    } else { NAV.cLat = cLat; NAV.cLon = cLon; }
     drawNav();
   }
   function drawNav() {
-    const W = navCv.width / dpr, H = navCv.height / dpr, z = NAV.z;
+    const W = navCv.width / dpr, H = navCv.height / dpr, z = NAV.zEff ?? NAV.z;
     const c = merc(NAV.cLat, NAV.cLon, z), x0 = c.x - W / 2, y0 = c.y - H / 2;
-    const px = (lat, lon) => { const m = merc(lat, lon, z); return [m.x - x0, m.y - y0]; };
+    const px = (lat, lon) => { const m = merc(lat, lon + 360 * Math.round((NAV.cLon - lon) / 360), z); return [m.x - x0, m.y - y0]; };
     nctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     nctx.clearRect(0, 0, W, H);
     if (NAV.mode === 'tile') {
@@ -1203,6 +1678,7 @@
       nctx.lineTo(...px(NAV.lat, NAV.lon)); nctx.stroke();
     }
     const [ax, ay] = px(NAV.lat, NAV.lon);
+    if (S.route) drawRouteOn(nctx, S.route, px, AP.on ? AP.wp : -1);
     // 표적
     for (const t of WPN.targets) {
       if (!t.alive) continue;
@@ -1228,6 +1704,14 @@
       info = g.d < 800 ? '<b>🎯 목적지 도착!</b>' :
         `<b>목적지</b> ${(g.d / 1000).toFixed(1)} km · 방위 ${g.brg.toFixed(0).padStart(3, '0')}° · 약 ${etaTxt}<br>` +
         (Math.abs(turn) < 5 ? '정면 방향 유지' : (turn > 0 ? '오른쪽' : '왼쪽') + `으로 ${Math.abs(turn).toFixed(0)}° 선회`);
+    } else if (S.route) {
+      const R = S.route, st = { lat: NAV.lat, lon: NAV.lon };
+      const i = AP.on ? AP.wp : nextWpIndex(st), wp = R.wps[Math.min(i, R.wps.length - 1)], g = gcDist(st, wp);
+      const dRem = AP.on && AP.dRem !== undefined ? AP.dRem : g.d + wp.toAim;
+      NAV.brg = g.brg; NAV.dist = g.d;
+      info = `<b>${R.dep.icao} → ${R.arr.icao}</b> · 남은 ${(dRem / 1000).toFixed(dRem < 1e4 ? 1 : 0)} km · ` +
+        `도착 약 ${fmtDur(dRem / Math.max(S.speed, R.heli ? 15 : 60))}<br>다음 <b>${wp.name}</b> ${(g.d / 1000).toFixed(1)} km · 방위 ${g.brg.toFixed(0).padStart(3, '0')}°` +
+        (AP.on ? '' : '<br><small>O 키 = 자동조종</small>');
     } else {
       NAV.brg = undefined;
       info = '지도를 클릭하면 목적지를 설정합니다.<br>' +
@@ -1370,7 +1854,8 @@
     last = now;
     S.frame++;
     readPad();
-    if (!S.paused && !S.crashed) physics(dt);
+    if (S.frame % 3 === 0) S.groundDue = true;
+    for (let i = 0; i < S.timeScale && !S.paused && !S.crashed; i++) physics(dt); // 시간 배속
     if (!S.paused && !S.crashed) S.rotorAng = ((S.rotorAng || 0) + dt * (8 + 22 * S.throttle)) % (2 * Math.PI);
     updateWeapons(dt, now);
     countFps(now);
@@ -1386,7 +1871,8 @@
     const key = $('apiKey').value.trim();
     if ($('remember').checked && key) localStorage.setItem('flightsim.gmapsKey', key);
     if (!$('remember').checked) localStorage.removeItem('flightsim.gmapsKey');
-    const loc = LOCATIONS[+$('startLoc').value];
+    const routeMode = $('startMode').value === 'route';
+    let loc = LOCATIONS[+$('startLoc').value];
     $('selLoc').value = $('startLoc').value;
     $('start').style.display = 'none';
     initAudio(); // 클릭(사용자 동작) 안에서 오디오를 켜야 브라우저가 허용한다
@@ -1461,16 +1947,87 @@
     $('selAc').value = $('startAc').value;
     fx = { pts: scene.primitives.add(new C.PointPrimitiveCollection()) };
     buildPlane();
+    if (routeMode) {
+      const R = planRoute($('depAp').value, $('depRwy').value, $('arrAp').value, $('arrRwy').value, AC);
+      if (R) {
+        statusEl.textContent = '출발 활주로 높이 확인 중…';
+        await setRoute(R);
+        loc = routeStartLoc(R);
+        $('briefPanel').classList.remove('hidden');
+        showTip('O 키 = 자동조종 (이륙부터 착륙까지) · [ ] = 시간 배속');
+      }
+    }
     resetFlight(loc);
     updateStatus();
     initNav(useGoogle ? key : '');
     scene.preUpdate.addEventListener(tick);
   }
 
+  function setupRouteUI() {
+    if (!AIRPORTS.length) { $('startMode').options[1].disabled = true; return; }
+    for (const id of ['depAp', 'arrAp']) AIRPORTS.forEach((a) => $(id).add(new Option(`${a.icao}${a.iata ? '/' + a.iata : ''} ${a.name}`, a.icao)));
+    $('depAp').value = 'RKSS'; $('arrAp').value = 'RKPC';
+    const fillRwy = (apId, rwyId, course) => {
+      const ap = apByIcao($(apId).value), sel = $(rwyId);
+      sel.innerHTML = '';
+      for (const c of runwayCodes(ap)) { const r = rwyEnd(ap, c); sel.add(new Option(`${r.ident} (${r.len.toLocaleString()} m, ${r.hdg.toFixed(0)}°)`, c)); }
+      sel.value = bestRunway(ap, course);
+    };
+    const update = (keepRwy) => {
+      const dep = apByIcao($('depAp').value), arr = apByIcao($('arrAp').value);
+      if (!keepRwy) {
+        fillRwy('depAp', 'depRwy', gcDist(dep, arr).brg);
+        fillRwy('arrAp', 'arrRwy', (gcDist(arr, dep).brg + 180) % 360);
+      }
+      if (dep === arr) { $('briefStart').innerHTML = '출발과 도착 공항을 다르게 고르세요.'; drawRoutePreview(null); return; }
+      const R = planRoute(dep.icao, $('depRwy').value, arr.icao, $('arrRwy').value, AIRCRAFT[+$('startAc').value]);
+      $('briefStart').innerHTML = R ? briefHtml(R, true) : '';
+      drawRoutePreview(R);
+    };
+    $('depAp').onchange = () => update(false);
+    $('arrAp').onchange = () => update(false);
+    $('depRwy').onchange = () => update(true);
+    $('arrRwy').onchange = () => update(true);
+    $('startAc').addEventListener('change', () => update(true));
+    const mode = () => {
+      const r = $('startMode').value === 'route';
+      $('routeBox').style.display = r ? '' : 'none';
+      $('freeBox').style.display = r ? 'none' : '';
+      if (r) update(true);
+    };
+    $('startMode').onchange = mode;
+    update(false); mode();
+  }
+  function drawRoutePreview(R) { // 시작 화면 경로 지도 (Esri 타일)
+    const cv = $('routeCv'), g = cv.getContext('2d'), b = cv.getBoundingClientRect();
+    if (!b.width) return;
+    cv.width = b.width * dpr; cv.height = b.height * dpr;
+    const W = b.width, H = b.height;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#1b2a36'; g.fillRect(0, 0, W, H);
+    if (!R) return;
+    R.fitKey = null;
+    const f = routeFit(R, W, H), z = f.z, c = merc(f.lat, f.lon, z), x0 = c.x - W / 2, y0 = c.y - H / 2;
+    const px = (lat, lon) => { const m = merc(lat, lon + 360 * Math.round((f.lon - lon) / 360), z); return [m.x - x0, m.y - y0]; };
+    const nT = 2 ** z;
+    let pending = 0;
+    for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + H) / 256); ty++) {
+      if (ty < 0 || ty >= nT) continue;
+      for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + W) / 256); tx++) {
+        const img = getTile(z, ((tx % nT) + nT) % nT, ty);
+        if (img.complete && img.naturalWidth) g.drawImage(img, tx * 256 - x0, ty * 256 - y0);
+        else { pending++; img.addEventListener('load', () => { if (drawRoutePreview.last === R) drawRoutePreview(R); }, { once: true }); }
+      }
+    }
+    drawRoutePreview.last = R;
+    drawRouteOn(g, R, px, -1);
+    g.font = '10px sans-serif'; g.fillStyle = 'rgba(0,0,0,.7)'; g.fillText('© Esri · 공항 데이터 OurAirports', 4, H - 6);
+  }
+
   window.__flightSim = S; window.__flightSnd = SND; // 디버깅용
-  window.__flightDbg = { W, step(n, dt = 1 / 30) { for (let i = 0; i < n; i++) { S.frame++; if (!S.paused && !S.crashed) physics(dt); updateWeapons(dt, performance.now()); } }, setAircraft, fireMissile };
+  window.__flightDbg = { W, step(n, dt = 1 / 30) { for (let i = 0; i < n; i++) { S.frame++; if (i % 3 === 0) S.groundDue = true; if (!S.paused && !S.crashed) physics(dt); updateWeapons(dt, performance.now()); } }, setAircraft, fireMissile, AP, apSet, planRoute, setTimeScale };
   applyAircraft(AC);
   fillLocationSelects();
+  setupRouteUI();
   resize();
   addEventListener('resize', resize);
   setupInput();
